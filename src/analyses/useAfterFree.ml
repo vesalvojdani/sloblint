@@ -167,6 +167,20 @@ struct
           Checks.safe Checks.Category.InvalidMemoryAccess
       in
       if not (Queries.AD.is_top ad) then begin
+        (* Block-scoped locals are lifted to function scope by CIL, so the end of their lifetime at the end of their block is not tracked.
+           An access that names such a variable is within its block, but an access through a pointer may come after the block has ended. *)
+        let rec named_var e = match Cil.stripCasts e with
+          | AddrOf (Var v, _) | StartOf (Var v, _) -> Some v
+          | AddrOf (Mem e, _) | StartOf (Mem e, _)
+          | BinOp ((PlusPI | IndexPI | MinusPI), e, _, _) -> named_var e
+          | _ -> None
+        in
+        let named_var = named_var exp in
+        Queries.AD.iter (function
+            | Queries.AD.Addr.Addr (v, _) when not v.vglob && hasAttribute "goblint_cil_nested" v.vattr && not (GobOption.exists (CilType.Varinfo.equal v) named_var) ->
+              Assumptions.add "Access through a pointer to block-scoped local %a is assumed to be within the lifetime of its block" CilType.Varinfo.pretty v
+            | _ -> ()
+          ) ad;
         let pointed_to_heap_vars =
           Queries.AD.fold (fun addr vars ->
               match addr with

@@ -69,5 +69,22 @@ _NB! This list is likely incomplete._
 
     See [issue #1702](https://github.com/goblint/analyzer/issues/1702).
 
+5.  Block-scoped locals are not accessed through a pointer after the end of their block.
+
+    [C11's N1570][n1570] at 6.2.4.6 states that the lifetime of an object with automatic storage duration
+
+    > extends from entry into the block with which it is associated until execution of that block ends in any way.
+
+    and at 6.2.4.2 that
+
+    > If an object is referred to outside of its lifetime, the behavior is undefined.
+
+    CIL lifts block-scoped locals to function scope, so the analyses do not know where their blocks end.
+    The `useAfterFree` analysis (SV-COMP valid-free and valid-deref properties) does not report an access through a pointer to such a variable after its block has ended while its function is still running.
+    It declares this assumption at each access through a pointer whose known targets include a block-scoped local (with `cil.addNestedScopeAttr`, which the `useAfterFree` analysis enables).
+    The `memOutOfBounds` analysis instead warns about every access through a pointer to a block-scoped local.
+
+    This affects the `useAfterFree` analysis.
+
 
 [n1570]: https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf

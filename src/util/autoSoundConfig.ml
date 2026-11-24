@@ -25,7 +25,9 @@ let enableOptions options =
 *)
 let enableAnalysesForMemSafetySpecification (spec: Svcomp.Specification.t) =
   match spec with
-  | ValidFree -> enableSpecAnalyses spec ["base"; "useAfterFree"];
+  | ValidFree ->
+    enableSpecAnalyses spec ["base"; "useAfterFree"];
+    enableOptions ["cil.addNestedScopeAttr"]
   | ValidDeref ->
     enableSpecAnalyses spec ["base"; "memOutOfBounds"];
     enableOptions ["ana.arrayoob"; "cil.addNestedScopeAttr"]
