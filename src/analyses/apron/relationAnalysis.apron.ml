@@ -70,6 +70,9 @@ struct
     let v_ins = VH.create 10 in
     let visitor = object
       inherit nopCilVisitor
+      method! vexpr = function
+        | AddrOf _ | StartOf _ -> SkipChildren (* taking the address of g does not read g, and &g#in would be a different address *)
+        | _ -> DoChildren
       method! vlval = function
         | (Var v, NoOffset) when (v.vglob || ThreadEscape.has_escaped ask v) && RD.Tracked.varinfo_tracked v ->
           let v_in =
