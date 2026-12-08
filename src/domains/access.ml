@@ -109,6 +109,37 @@ let is_ignorable_memo = function
   | (`Type ts, o) -> is_ignorable_typsig_offset ts o
   | (`Var v, o) -> is_ignorable_mval (v, o)
 
+(** Type signature of a type root for type-based accesses.
+    An object may be accessed through a qualified version of its type, through the signed or unsigned counterpart of its type,
+    and an enum through its underlying integer type, so these get one type root:
+    attributes that do not matter for race checking (all but those of {!is_ignorable_attrs} and [mutex] of {!is_ignorable_type}) are dropped, also in struct types,
+    each integer kind is mapped to the signed kind of its representation (the three character types to [char]),
+    and an enum to its integer kind; the same for array element types. Integer types of different sizes stay apart,
+    and so do struct and union types. *)
+let type_root (t: typ): typsig =
+  let attrs = List.filter (function
+      | Attr ("mutex", _) -> true
+      | a -> is_ignorable_attrs [a]
+    )
+  in
+  let ikind: ikind -> ikind = function
+    | IChar | ISChar | IUChar -> IChar
+    | IUInt -> IInt
+    | IUShort -> IShort
+    | IULong -> ILong
+    | IULongLong -> ILongLong
+    | IUInt128 -> IInt128
+    | ik -> ik
+  in
+  let rec root t =
+    match unrollType t with
+    | TInt (ik, a) -> TInt (ikind ik, a)
+    | TEnum (ei, a) -> TInt (ikind ei.ekind, a)
+    | TArray (t', len, a) -> TArray (root t', len, a)
+    | t -> t
+  in
+  typeSigWithAttrs attrs (root t)
+
 module TSH = Hashtbl.Make (CilType.Typsig)
 
 let typeVar  = TSH.create 101
@@ -128,7 +159,7 @@ let init (f:file) =
       | _ -> ()
     in
     if not (is_ignorable_type t) then
-      add' (typeSig t)
+      add' (type_root t)
   in
   let visit_field fi =
     (* TODO: is_ignorable_type? *)
@@ -204,7 +235,7 @@ struct
   let of_ty (ty: acc_typ): t =
     match ty with
     | `Struct (c, o) -> (`Type (TSComp (c.cstruct, c.cname, [])), o)
-    | `Type t -> (`Type (Cil.typeSig t), `NoOffset)
+    | `Type t -> (`Type (type_root t), `NoOffset)
 
   let to_mval: t -> Mval.Unit.t option = function
     | (`Var v, o) -> Some (v, o)
@@ -319,7 +350,7 @@ let add ~side ~side_empty e voffs =
       in
       match o with
       | `NoOffset when not !collect_direct_arithmetic && isArithmeticType t -> ()
-      | _ -> add_distribute_outer ~side ~side_empty (Cil.typeSig t) o (* distribute to variables and outer offsets *)
+      | _ -> add_distribute_outer ~side ~side_empty (type_root t) o (* distribute to variables and outer offsets *)
   end;
   if M.tracing then M.traceu "access" "add"
 
