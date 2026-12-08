@@ -82,11 +82,55 @@ struct
     | Some (_, i, e) -> D.fold (lock_index i e) slocks (PS.empty ())
     | _ -> PS.empty ()
 
+  (** Whether evaluating [e] reads only values private to the current thread,
+      i.e. locals that have not escaped. Such an expression keeps its value
+      until the current thread changes one of these locals, which [assign] and
+      [special] handle by invalidation. Reading a global, an escaped local or
+      memory through a pointer makes [e] not thread-private, because another
+      thread may change the value between taking the lock and the access.
+      Taking an address does not read the addressed memory. *)
+  let rec is_thread_private_exp (ask: Queries.ask) e =
+    match e with
+    | Const _
+    | SizeOf _
+    | SizeOfE _
+    | SizeOfStr _
+    | AlignOf _
+    | AlignOfE _
+    | AddrOfLabel _ -> true
+    | UnOp (_, e, _)
+    | CastE (_, _, e)
+    | Real e
+    | Imag e -> is_thread_private_exp ask e
+    | BinOp (_, e1, e2, _) -> is_thread_private_exp ask e1 && is_thread_private_exp ask e2
+    | Question (b, t, f, _) -> is_thread_private_exp ask b && is_thread_private_exp ask t && is_thread_private_exp ask f
+    | Lval (Var v, o) -> not (BaseUtil.is_global ask v) && is_thread_private_offset ask o
+    | Lval (Mem _, _) -> false
+    | AddrOf lv
+    | StartOf lv -> is_thread_private_addr ask lv
+  and is_thread_private_addr ask (h, o) =
+    (match h with
+     | Var _ -> true
+     | Mem e -> is_thread_private_exp ask e)
+    && is_thread_private_offset ask o
+  and is_thread_private_offset ask o =
+    match o with
+    | NoOffset -> true
+    | Field (_, o) -> is_thread_private_offset ask o
+    | Index (i, o) -> is_thread_private_exp ask i && is_thread_private_offset ask o
+
+  (** Whether the address accessed by [e] is computed from thread-private values only. *)
+  let is_thread_private_access ask e =
+    match e with
+    | Lval lv -> is_thread_private_addr ask lv
+    | e -> is_thread_private_exp ask e
+
   let special man lval f arglist =
     let desc = LF.find f in
     match desc.special arglist, f.vname with
     | Lock { lock; _ }, _ ->
-      D.add (Analyses.ask_of_man man) lock man.local
+      let ask = Analyses.ask_of_man man in
+      D.add ask ~thread_private:(is_thread_private_exp ask) lock man.local
     | Unlock lock, _ ->
       D.remove (Analyses.ask_of_man man) lock man.local
     | _, _ ->
@@ -159,15 +203,17 @@ struct
         Messages.info ~category:Unsound "Internal error: found a strange lockstep pattern.";
         xs
     in
+    let ask = Analyses.ask_of_man man in
+    let held = D.filter (is_thread_private_exp ask) man.local in
     let do_perel e xs =
-      match get_all_locks (Analyses.ask_of_man man) e man.local with
+      match get_all_locks ask e held with
       | a
         when not (PS.is_top a || PS.is_empty a)
         -> PS.fold one_perelem a xs
       | _ -> xs
     in
     let do_lockstep e xs =
-      match same_unknown_index (Analyses.ask_of_man man) e man.local with
+      match same_unknown_index ask e held with
       | a
         when not (PS.is_top a || PS.is_empty a)
         -> PS.fold one_lockstep a xs
@@ -189,6 +235,12 @@ struct
              with Lattice.TopValue -> Queries.ES.top () end
          | _ -> Queries.ES.singleton e)
     in
+    (* Match only thread-private access expressions against thread-private
+       held locks: the address of an access that reads a shared index may
+       differ from the one locked under the same expression. Held locks are
+       tested again because a local read by a lock may have escaped after the
+       lock was added in [special]. *)
+    let matching_exps = Queries.ES.filter (is_thread_private_access ask) matching_exps in
     Queries.ES.fold do_lockstep matching_exps
       (Queries.ES.fold do_perel matching_exps (A.empty ()))
 
