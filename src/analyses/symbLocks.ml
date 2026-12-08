@@ -45,7 +45,30 @@ struct
     let rm list acc = List.fold_left (Fun.flip D.remove_var) acc list in
     rm fundec.slocals (rm fundec.sformals man.local)
 
-  let enter man lval f args = [(man.local,man.local)]
+  (** Whether [e] mentions a formal or local of [f]. A held lock expression
+      such as [&m[i]] with a local [i] of [f] describes the activation of [f]
+      in which the lock was taken. *)
+  let mentions_var_of (f: fundec) e =
+    let vars = f.sformals @ f.slocals in
+    let found = ref false in
+    let visitor = object
+      inherit nopCilVisitor
+      method! vvrbl v =
+        if List.exists (CilType.Varinfo.equal v) vars then found := true;
+        SkipChildren
+    end
+    in
+    ignore (visitCilExpr visitor e);
+    !found
+
+  (* A held lock that mentions a formal or local of the entered function [f]
+     was taken in another activation of [f], as in recursion. In the callee
+     these variables are new instances with possibly other values, so such a
+     lock would match accesses of the callee as if they were protected; the
+     callee starts without it. Such locks are not restored after the call:
+     [return] already removes locks that read the formals and locals of [f]. *)
+  let enter man lval f args =
+    [(man.local, D.filter (fun e -> not (mentions_var_of f e)) man.local)]
   let combine_env man lval fexp f args fc au f_ask = au
   let combine_assign man lval fexp f args fc st2 f_ask = man.local
 
