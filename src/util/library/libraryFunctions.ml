@@ -1403,6 +1403,8 @@ let find ?(nowarn=false) f =
   | Some desc -> desc
   | None -> unknown_desc ~nowarn f
 
+let is_specified f = Hashtbl.mem (ResettableLazy.force activated_library_descs) f.vname
+
 let is_special fv =
   if use_special fv.vname then
     true

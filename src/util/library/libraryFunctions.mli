@@ -13,6 +13,9 @@ val is_safe_uncalled : string -> bool
 (** Find library function descriptor for {e special} function (as per {!is_special}). *)
 val find: ?nowarn:bool -> Cil.varinfo -> LibraryDesc.t
 
+val is_specified: Cil.varinfo -> bool
+(** Does an activated library have a specification for the function? *)
+
 val is_special: Cil.varinfo -> bool
 (** Check if function is treated specially. *)
 
