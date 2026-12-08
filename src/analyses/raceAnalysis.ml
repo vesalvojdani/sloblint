@@ -136,7 +136,7 @@ struct
   (* Three global invariants:
      1. memoroot -> (offset --trie--> accesses)  --  used for warnings
      2. varinfo -> set of memo  --  used for IterSysVars Global
-     3. () -> set of type-based memo with accesses  --  used for race checking allocated memory *)
+     3. () -> set of type-based memo with accesses  --  used for race checking allocated memory and type-based accesses at different types *)
 
   module V =
   struct
@@ -278,6 +278,101 @@ struct
         | `Bot -> accs
       ) (G.vars (man.global V.type_memos)) (Access.AS.empty ())
 
+  (** Type suffixes, transitively, of a memo. *)
+  let rec type_suffix_memos memo acc =
+    match type_suffix_memo memo with
+    | Some memo' -> type_suffix_memos memo' (memo' :: acc)
+    | None -> acc
+
+  let rec one_offsets : Offset.Unit.t -> OneOffset.t list = function
+    | `NoOffset -> []
+    | `Field (f, offset) -> Field f :: one_offsets offset
+    | `Index ((), offset) -> Index :: one_offsets offset
+
+  (** One offset is a prefix of the other. *)
+  let rec prefix_comparable l1 l2 =
+    match l1, l2 with
+    | [], _ | _, [] -> true
+    | o1 :: l1', o2 :: l2' -> OneOffset.equal o1 o2 && prefix_comparable l1' l2'
+
+  (** Find accesses at type-based memos of root types different from [ts], with which the accesses at [(ts, offset)] may share allocated or unknown memory.
+      Allocated memory has no declared type: each store through a pointer of any type is defined by itself and gives the memory its type,
+      so two accesses through pointers of unknown target may reach the same allocated block whatever their types and whether or not one type contains the other.
+      Pairs that are already compared through prefixes and type suffixes (which trust the layout of the types) are left out,
+      and so are memos of the same root type, whose layout is trusted.
+      Each pair of root types is checked from one side only: the partners of a memo are at root types greater than its own.
+      The result is a function of the offset, which computes what depends only on the root type once. *)
+  let different_type_accesses man (ts : CilType.Typsig.t) : Offset.Unit.t -> Access.AS.t =
+    (* Trie nodes of a type root, each with its offset and the memos of its type suffixes, transitively, and the root types of those memos. *)
+    let nodes_cache = Access.TSH.create 16 in
+    let nodes ts =
+      match Access.TSH.find_opt nodes_cache ts with
+      | Some nodes -> nodes
+      | None ->
+        let roots = Access.TSH.create 4 in
+        let rec walk offset ((_, children) : OffsetTrie.t) acc =
+          let suffixes = type_suffix_memos (`Type ts, offset) [] in
+          List.iter (function
+              | (`Type ts', _) -> Access.TSH.replace roots ts' ()
+              | (`Var _, _) -> ()
+            ) suffixes;
+          let acc = if suffixes = [] then acc else (one_offsets offset, suffixes) :: acc in
+          OffsetTrie.ChildMap.fold (fun child_key child_trie acc ->
+              walk (Offset.Unit.add_offset offset (OneOffset.to_offset child_key)) child_trie acc
+            ) children acc
+        in
+        let nodes = (walk `NoOffset (G.access (man.global (V.access (`Type ts)))) [], roots) in
+        Access.TSH.replace nodes_cache ts nodes;
+        nodes
+    in
+    (* [memo'] is compared to [memo] at the trie of [memo]'s root: at a node that is a prefix or an extension of [memo], it is a type suffix. *)
+    let compared_at ts memo memo' =
+      let (nodes, _) = nodes ts in
+      let path = one_offsets (snd memo) in
+      List.exists (fun (path', suffixes) ->
+          prefix_comparable path path' && List.exists (Access.Memo.equal memo') suffixes
+        ) nodes
+    in
+    let (_, contained) = nodes ts in
+    let unrelated, related =
+      MemoSet.fold (fun ((root, offset) as memo : Access.Memo.t) (unrelated, related) ->
+          match root with
+          | `Type ts' when CilType.Typsig.compare ts' ts > 0 ->
+            begin match OffsetTrie.find offset (G.access (man.global (V.access root))) with
+              | `Lifted accs when not (Access.AS.is_empty accs) ->
+                if Access.TSH.mem contained ts' || Access.TSH.mem (snd (nodes ts')) ts then
+                  (unrelated, (ts', memo, accs) :: related)
+                else
+                  (Access.AS.union accs unrelated, related)
+              | _ -> (unrelated, related)
+            end
+          | _ -> (unrelated, related)
+        ) (G.vars (man.global V.type_memos)) (Access.AS.empty (), [])
+    in
+    fun offset ->
+      let memo = (`Type ts, offset) in
+      List.fold_left (fun accs (ts', memo', accs') ->
+          if compared_at ts memo memo' || compared_at ts' memo' memo then
+            accs
+          else
+            Access.AS.union accs' accs
+        ) unrelated related
+
+  (** Declare the assumption that accesses at different types through pointers of unknown target do not reach the same memory,
+      at each access that would race with one at a different type. *)
+  let declare_different_types accs partners =
+    let declare (acc : Access.A.t) =
+      Assumptions.add ~loc:(Messages.Location.Node acc.node) ~tags:[Category Race] ~final:"Accesses through pointers to unknown targets at different types are assumed not to reach the same memory in race detection (enable ana.race.different-types to check them)" "Access through pointer to unknown target is assumed not to reach the same memory as accesses at other types in race detection (enable ana.race.different-types to check it)"
+    in
+    let declare_racing accs accs' =
+      Access.AS.iter (fun acc ->
+          if Access.AS.exists (Access.may_race acc) accs' then
+            declare acc
+        ) accs
+    in
+    declare_racing accs partners;
+    declare_racing partners accs
+
   let query man (type a) (q: a Queries.t): a Queries.result =
     match q with
     | WarnGlobal g ->
@@ -297,6 +392,12 @@ struct
             | `Var v when man.ask (IsAllocVar v) -> Some (find_all_type_accesses man)
             | _ -> None
           in
+          let check_different_types = GobConfig.get_bool "ana.race.different-types" in
+          let different_type_accesses =
+            match g' with
+            | `Type ts -> Some (different_type_accesses man ts)
+            | `Var _ -> None
+          in
           (** Distribute access to contained fields. *)
           let rec distribute_inner offset (accs, children) ~prefix ~type_suffix_prefix =
             let accs =
@@ -310,10 +411,25 @@ struct
               | Some all_type_accesses, `NoOffset -> all_type_accesses
               | Some _, _ -> Access.AS.empty ()
             in
+            (* Accesses at different root types are checked against the node's own accesses only, as further type suffix prefix accesses:
+               they are partners of each node of the trie, and its prefixes and extensions are checked against them at their own nodes. *)
+            let different_types =
+              match different_type_accesses with
+              | Some different_type_accesses when not (Access.AS.is_empty accs) -> different_type_accesses offset
+              | _ -> Access.AS.empty ()
+            in
+            let type_suffix_prefix_here =
+              if check_different_types then
+                Access.AS.union type_suffix_prefix different_types
+              else (
+                declare_different_types accs different_types;
+                type_suffix_prefix
+              )
+            in
             if not (Access.AS.is_empty accs) || (not (Access.AS.is_empty prefix) && not (Access.AS.is_empty type_suffix)) then (
               let memo = (g', offset) in
               let mem_loc_str = GobPretty.sprint Access.Memo.pretty memo in
-              Timing.wrap ~args:[("memory location", `String mem_loc_str)] "race" (Access.warn_global ~safe ~vulnerable ~unsafe {node=accs; prefix; type_suffix; type_suffix_prefix}) memo
+              Timing.wrap ~args:[("memory location", `String mem_loc_str)] "race" (Access.warn_global ~safe ~vulnerable ~unsafe {node=accs; prefix; type_suffix; type_suffix_prefix=type_suffix_prefix_here}) memo
             );
 
             (* Recurse to children. *)
