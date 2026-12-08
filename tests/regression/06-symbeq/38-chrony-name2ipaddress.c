@@ -88,7 +88,7 @@ DNS_Name2IPAddress(const char *name, IPAddr *ip_addrs, int max_addrs)
   max_addrs = MIN(max_addrs, DNS_MAX_ADDRESSES);
 
   for (i = 0; i < max_addrs; i++)
-    ip_addrs[i].family = IPADDR_UNSPEC; // NORACE
+    ip_addrs[i].family = IPADDR_UNSPEC; // TODO NORACE (type-based access through unknown pointer is checked against every allocated block)
 
 // #if 0
   /* Avoid calling getaddrinfo() if the name is an IP address */
@@ -96,7 +96,7 @@ DNS_Name2IPAddress(const char *name, IPAddr *ip_addrs, int max_addrs)
     if (address_family != IPADDR_UNSPEC && ip.family != address_family)
       return DNS_Failure;
     if (max_addrs >= 1)
-      ip_addrs[0] = ip; // NORACE
+      ip_addrs[0] = ip; // TODO NORACE (type-based access through unknown pointer is checked against every allocated block)
     return DNS_Success;
   }
 
@@ -131,8 +131,8 @@ DNS_Name2IPAddress(const char *name, IPAddr *ip_addrs, int max_addrs)
       case AF_INET:
         if (address_family != IPADDR_UNSPEC && address_family != IPADDR_INET4)
           continue;
-        ip_addrs[i].family = IPADDR_INET4; // NORACE
-        ip_addrs[i].addr.in4 = ntohl(((struct sockaddr_in *)ai->ai_addr)->sin_addr.s_addr); // NORACE
+        ip_addrs[i].family = IPADDR_INET4; // TODO NORACE (type-based access through unknown pointer is checked against every allocated block)
+        ip_addrs[i].addr.in4 = ntohl(((struct sockaddr_in *)ai->ai_addr)->sin_addr.s_addr); // TODO NORACE (type-based access through unknown pointer is checked against every allocated block)
         i++;
         break;
 #ifdef FEAT_IPV6
@@ -142,8 +142,8 @@ DNS_Name2IPAddress(const char *name, IPAddr *ip_addrs, int max_addrs)
         /* Don't return an address that would lose a scope ID */
         if (((struct sockaddr_in6 *)ai->ai_addr)->sin6_scope_id != 0)
           continue;
-        ip_addrs[i].family = IPADDR_INET6; // NORACE
-        memcpy(&ip_addrs[i].addr.in6, &((struct sockaddr_in6 *)ai->ai_addr)->sin6_addr.s6_addr, // NORACE
+        ip_addrs[i].family = IPADDR_INET6; // TODO NORACE (type-based access through unknown pointer is checked against every allocated block)
+        memcpy(&ip_addrs[i].addr.in6, &((struct sockaddr_in6 *)ai->ai_addr)->sin6_addr.s6_addr, // TODO NORACE (type-based access through unknown pointer is checked against every allocated block)
                sizeof (ip_addrs->addr.in6));
         i++;
         break;
