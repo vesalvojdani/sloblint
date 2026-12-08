@@ -247,9 +247,9 @@ struct
     (* No need to make ana.race.direct-arithmetic return None here,
        because (int) is empty anyway since Access.add_distribute_outer isn't called. *)
     match root, offset with
-    | `Var v, _ -> Some (`Type (Cil.typeSig v.vtype), offset) (* global.foo.bar -> (struct S).foo.bar *) (* Alloc variables are handled in WarnGlobal. *)
+    | `Var v, _ -> Some (`Type (Access.type_root v.vtype), offset) (* global.foo.bar -> (struct S).foo.bar *) (* Alloc variables are handled in WarnGlobal. *)
     | _, `NoOffset -> None (* primitive type *)
-    | _, `Field (f, offset') -> Some (`Type (Cil.typeSig f.ftype), offset') (* (struct S).foo.bar -> (struct T).bar *)
+    | _, `Field (f, offset') -> Some (`Type (Access.type_root f.ftype), offset') (* (struct S).foo.bar -> (struct T).bar *)
     | `Type (TSArray (ts, _, _)), `Index ((), offset') -> Some (`Type ts, offset') (* (int[])[*] -> int *)
     | _, `Index ((), offset') -> None (* TODO: why indexing on non-array? *)
 
@@ -295,6 +295,24 @@ struct
     | [], _ | _, [] -> true
     | o1 :: l1', o2 :: l2' -> OneOffset.equal o1 o2 && prefix_comparable l1' l2'
 
+  (** Trie nodes of a root, each with its offset and the memos of its type suffixes, transitively. *)
+  let suffix_nodes man (root : Access.MemoRoot.t) : (OneOffset.t list * Access.Memo.t list) list =
+    let rec walk offset ((_, children) : OffsetTrie.t) acc =
+      let suffixes = type_suffix_memos (root, offset) [] in
+      let acc = if suffixes = [] then acc else (one_offsets offset, suffixes) :: acc in
+      OffsetTrie.ChildMap.fold (fun child_key child_trie acc ->
+          walk (Offset.Unit.add_offset offset (OneOffset.to_offset child_key)) child_trie acc
+        ) children acc
+    in
+    walk `NoOffset (G.access (man.global (V.access root))) []
+
+  (** [memo'] is compared to the node at [offset] of a trie with [nodes]: at a node that is a prefix or an extension of [offset], it is a type suffix. *)
+  let compared_at nodes offset memo' =
+    let path = one_offsets offset in
+    List.exists (fun (path', suffixes) ->
+        prefix_comparable path path' && List.exists (Access.Memo.equal memo') suffixes
+      ) nodes
+
   (** Find accesses at type-based memos of root types different from [ts], with which the accesses at [(ts, offset)] may share allocated or unknown memory.
       Allocated memory has no declared type: each store through a pointer of any type is defined by itself and gives the memory its type,
       so two accesses through pointers of unknown target may reach the same allocated block whatever their types and whether or not one type contains the other.
@@ -310,29 +328,18 @@ struct
       | Some nodes -> nodes
       | None ->
         let roots = Access.TSH.create 4 in
-        let rec walk offset ((_, children) : OffsetTrie.t) acc =
-          let suffixes = type_suffix_memos (`Type ts, offset) [] in
-          List.iter (function
-              | (`Type ts', _) -> Access.TSH.replace roots ts' ()
-              | (`Var _, _) -> ()
-            ) suffixes;
-          let acc = if suffixes = [] then acc else (one_offsets offset, suffixes) :: acc in
-          OffsetTrie.ChildMap.fold (fun child_key child_trie acc ->
-              walk (Offset.Unit.add_offset offset (OneOffset.to_offset child_key)) child_trie acc
-            ) children acc
-        in
-        let nodes = (walk `NoOffset (G.access (man.global (V.access (`Type ts)))) [], roots) in
+        let nodes = suffix_nodes man (`Type ts) in
+        List.iter (fun (_, suffixes) ->
+            List.iter (function
+                | (`Type ts', _) -> Access.TSH.replace roots ts' ()
+                | (`Var _, _) -> ()
+              ) suffixes
+          ) nodes;
+        let nodes = (nodes, roots) in
         Access.TSH.replace nodes_cache ts nodes;
         nodes
     in
-    (* [memo'] is compared to [memo] at the trie of [memo]'s root: at a node that is a prefix or an extension of [memo], it is a type suffix. *)
-    let compared_at ts memo memo' =
-      let (nodes, _) = nodes ts in
-      let path = one_offsets (snd memo) in
-      List.exists (fun (path', suffixes) ->
-          prefix_comparable path path' && List.exists (Access.Memo.equal memo') suffixes
-        ) nodes
-    in
+    let compared_at ts memo memo' = compared_at (fst (nodes ts)) (snd memo) memo' in
     let (_, contained) = nodes ts in
     let unrelated, related =
       MemoSet.fold (fun ((root, offset) as memo : Access.Memo.t) (unrelated, related) ->
@@ -357,6 +364,22 @@ struct
           else
             Access.AS.union accs' accs
         ) unrelated related
+
+  (** Find accesses at the character type root with which the accesses of a declared variable at [root] and [offset] may race.
+      A character lvalue may access any object, so these accesses may reach every declared variable that a pointer may point into,
+      not only those whose type suffixes include the character type, through which they are compared already
+      (also at a node that is a prefix or an extension of [offset], such as [buf[?]] of a [char buf[10]]). *)
+  let char_accesses man (root : Access.MemoRoot.t) : Offset.Unit.t -> Access.AS.t =
+    let char_memo : Access.Memo.t = (`Type (Access.type_root charType), `NoOffset) in
+    match OffsetTrie.find `NoOffset (G.access (man.global (V.access (fst char_memo)))) with
+    | `Lifted accs when not (Access.AS.is_empty accs) ->
+      let nodes = suffix_nodes man root in
+      fun offset ->
+        if compared_at nodes offset char_memo then
+          Access.AS.empty ()
+        else
+          accs
+    | _ -> fun _ -> Access.AS.empty ()
 
   (** Declare the assumption that accesses at different types through pointers of unknown target do not reach the same memory,
       at each access that would race with one at a different type. *)
@@ -393,10 +416,16 @@ struct
             | _ -> None
           in
           let check_different_types = GobConfig.get_bool "ana.race.different-types" in
+          (* Accesses at different root types for a type root; accesses at the character type root for a declared variable
+             whose address is taken (CIL sets vaddrof for every &v and array decay) or which is not defined in the program,
+             because a pointer of unknown target can only reach such a variable; not for a function, whose memory location only has calls.
+             Both are checked or declared depending on ana.race.different-types. *)
           let different_type_accesses =
-            match g' with
-            | `Type ts -> Some (different_type_accesses man ts)
-            | `Var _ -> None
+            match g', all_type_accesses with
+            | `Type ts, _ -> Some (different_type_accesses man ts)
+            | `Var v, None when (v.vaddrof || v.vstorage = Extern) && not (Cil.isFunctionType v.vtype) -> Some (char_accesses man g')
+            | `Var _, None -> None
+            | `Var _, Some _ -> None
           in
           (** Distribute access to contained fields. *)
           let rec distribute_inner offset (accs, children) ~prefix ~type_suffix_prefix =

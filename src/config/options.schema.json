@@ -1180,7 +1180,7 @@
             },
             "different-types": {
               "title": "ana.race.different-types",
-              "description": "Check accesses through pointers to unknown targets at different root types, such as (struct S).g and (struct T).k or (struct U).x for a struct U containing a struct S, against each other, because both may reach the same allocated memory, which has no declared type. A race is reported at the memory location of one of the two accesses. When disabled, such accesses are assumed not to reach the same memory, and each access that would race is declared as an assumption. Accesses at the same root type are always assumed to follow the layout of that type.",
+              "description": "Check accesses through pointers to unknown targets at different root types, such as (struct S).g and (struct T).k or (struct U).x for a struct U containing a struct S, against each other, because both may reach the same allocated memory, which has no declared type, and accesses through pointers to unknown targets at a character type against the accesses of all declared variables, because a character lvalue may access any object. A race is reported at the memory location of one of the two accesses. When disabled, such accesses are assumed not to reach the same memory, and each access that would race is declared as an assumption. Accesses at the same root type are always assumed to follow the layout of that type.",
               "type": "boolean",
               "default": false
             },
