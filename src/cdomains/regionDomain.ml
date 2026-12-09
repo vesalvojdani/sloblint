@@ -217,6 +217,12 @@ struct
   (** Every element of [s1] is covered by an element of [s2]. *)
   let leq s1 s2 = for_all (fun e1 -> exists (Elt.leq e1) s2) s1
 
+  (** Greatest normalized lower bound: the elements of either set covered by an element of the other
+      ([•] only if both have it). *)
+  let meet s1 s2 =
+    let below s s' = filter (fun e -> exists (Elt.leq e) s') s in
+    fold add (below s2 s1) (below s1 s2)
+
   (** Map over elements, renormalizing. *)
   let map f s = fold (fun e acc -> add (f e) acc) s (empty ())
   let of_list l = List.fold_left (fun acc e -> add e acc) (empty ()) l
@@ -271,6 +277,9 @@ struct
 
   (** Every class of [p1] is covered by a class of [p2]. *)
   let leq p1 p2 = for_all (fun c1 -> exists (Names.leq c1) p2) p1
+
+  (** Greatest lower bound: the non-empty meets of a class of [p1] with a class of [p2]. *)
+  let meet p1 p2 = fold (fun c1 acc -> fold (fun c2 acc -> add (Names.meet c1 c2) acc) p2 acc) p1 (empty ())
 end
 
 (** Value of a global unknown: [Part] for the unknown of an owner variable, [MayBool] for the [havoc]
