@@ -313,6 +313,14 @@ struct
     Option.iter (fun c -> let p = G.of_part (Part.add c (Part.empty ())) in List.iter (fun v -> man.sideg (V.owner v) p) (owners c)) c;
     d
 
+  (** The names linked by a store of a value with names [n] into [lv], which is not a tracked variable:
+      none if [n] is empty; the names of the cell with [n] if [lv] has pointer or aggregate type; [n] with
+      [#unknown] otherwise. *)
+  let store_link man d (lv: lval) (n: Names.t): Names.t =
+    if Names.is_empty n then Names.empty ()
+    else if ptr_or_agg (Cilfacade.typeOfLval lv) then Names.join (addr_names (lookup man) d lv) n
+    else with_unknown n
+
   (** Store a value with names [n] into [lv]; [index] maintains the symbolic indices when [lv] is a tracked
       scalar: [`Assign rval] for an assignment, [`Kill] for a call or library result. *)
   let store man d (lv: lval) (n: Names.t) ~index =
@@ -324,11 +332,7 @@ struct
       else if ptr_or_agg (Cilfacade.typeOfLval lv) then D.set x (Names.join (D.find x d) n) d
       else if Names.is_empty n then d
       else link man d (with_unknown n) (* a named integer in a field or element: not remembered there *)
-    | _ when Names.is_empty n -> d
-    | _ when ptr_or_agg (Cilfacade.typeOfLval lv) ->
-      let cell = addr_names (lookup man) d lv in
-      link man d (Names.join cell n)
-    | _ -> link man d (with_unknown n)
+    | _ -> link man d (store_link man d lv n)
 
   let assign man (lv: lval) (rval: exp): D.t =
     let d = man.local in
@@ -338,11 +342,15 @@ struct
   let body man (f: fundec): D.t = man.local
 
   (* Callee state [d] with [formals] bound to [actuals]: tracked formals directly, address-taken formals
-     through a store; a formal without actual gets [#unknown]; a surplus actual is linked with [#unknown]. *)
-  let rec bind_formals man d formals actuals = match formals, actuals with
-    | x :: fs, n :: ns -> bind_formals man (store man d (Var x, NoOffset) n ~index:`Kill) fs ns
-    | x :: fs, [] -> bind_formals man (store man d (Var x, NoOffset) (unknown_set ()) ~index:`Kill) fs []
-    | [], n :: ns -> bind_formals man (if Names.is_empty n then d else link man d (with_unknown n)) [] ns
+     through a store; a formal without actual gets [#unknown]; a surplus actual is linked with [#unknown].
+     After each step the actuals not yet bound get the promotion of [•] that [d] has undergone, which is
+     [D.fresh_in d] because [d] starts from [D.entry ()]. *)
+  let rec bind_formals man d formals actuals =
+    let promoted d ns = if Names.is_fresh (D.fresh_in d) then ns else List.map (Names.promote (D.fresh_in d)) ns in
+    match formals, actuals with
+    | x :: fs, n :: ns -> let d = store man d (GoblintCil.var x) n ~index:`Kill in bind_formals man d fs (promoted d ns)
+    | x :: fs, [] -> bind_formals man (store man d (GoblintCil.var x) (unknown_set ()) ~index:`Kill) fs []
+    | [], n :: ns -> let d = if Names.is_empty n then d else link man d (with_unknown n) in bind_formals man d [] (promoted d ns)
     | [], [] -> d
 
   let enter man (lval: lval option) (f: fundec) (args: exp list): (D.t * D.t) list =
@@ -482,7 +490,8 @@ struct
     | _ -> d
 
   (** For a function of [stores_through] with an [Unknown] special: [old = *arg0; *arg0 = value;
-      *back = old]. The state after the store, and [Some old] if the function returns [old]. *)
+      *back = old]. The state after the store, and [Some old] if the function returns [old]; [old] gets
+      the promotion of [•] that the store into argument 0 performs. *)
   let store_through man l d (f: varinfo) special ~specified (args: arg list) =
     match stores_through.find f.vname, special with
     | Some { value; returns_old; back }, LibraryDesc.Unknown when specified ->
@@ -495,7 +504,10 @@ struct
            | Ptr i -> Option.fold ~none:(Names.empty ()) ~some:through (arg_at args i)
          in
          let old = lval_names l d target in
-         let d = store man d target value ~index:`Kill in
+         (* [target] is a cell in memory, not a tracked variable: the store is the link of [linked] *)
+         let linked = store_link man d target value in
+         let d = link man d linked in
+         let old = match promotion linked with Some o -> Names.promote o old | None -> old in
          let d = match Option.bind back (arg_at args) with
            | Some e -> store man d (stored_cell e) old ~index:`Kill
            | None -> d

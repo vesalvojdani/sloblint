@@ -381,14 +381,20 @@ struct
   let promote o = map_sets (Names.promote o)
 end
 
+(** The promotion of [•] that linking [s] performs: [Some s⁻] if [s] has [•] and [s⁻], [s] without [•],
+    is not empty; [None] otherwise. *)
+let promotion (s: Names.t): Names.t option =
+  let o = Names.remove_bullet s in
+  if Names.has_bullet s && not (Names.is_empty o) then Some o else None
+
 (** [link d s]: connect the names of [s]. With [s⁻] = [s] without [•]: nothing if
-    [s⁻] is empty; otherwise [•] is promoted to [s⁻] in [d], and the class [s⁻] cut before the first index
-    is returned, to be contributed to the unknown of each of its {!owners}, unless [s⁻] is one symbolic
-    name. *)
+    [s⁻] is empty; otherwise [•] is promoted to [s⁻] in [d] ({!promotion}), and the class [s⁻] cut before
+    the first index is returned, to be contributed to the unknown of each of its {!owners}, unless [s⁻] is
+    one symbolic name. *)
 let link (d: D.t) (s: Names.t): Names.t option * D.t =
   let o = Names.remove_bullet s in
   if Names.is_empty o then (None, d) else
-    let d = if Names.has_bullet s then D.promote o d else d in
+    let d = match promotion s with Some p -> D.promote p d | None -> d in
     if Names.is_one_symbolic o then (None, d)
     else (Some (Names.map_names Name.cut_first_index o), d)
 
