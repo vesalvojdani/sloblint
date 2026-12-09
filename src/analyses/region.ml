@@ -326,9 +326,7 @@ struct
       else link man d (with_unknown n) (* a named integer in a field or element: not remembered there *)
     | _ when Names.is_empty n -> d
     | _ when ptr_or_agg (Cilfacade.typeOfLval lv) ->
-      let l = lookup man in
-      let cell = addr_names l d lv in
-      if is_top l cell then set_havoc man;
+      let cell = addr_names (lookup man) d lv in
       link man d (Names.join cell n)
     | _ -> link man d (with_unknown n)
 
