@@ -1,7 +1,6 @@
 // PARAM: --set ana.activated[+] region
-// An escaped alias must promote the entire bullet component. In particular,
-// the parent may keep accessing the allocation through a different alias than
-// the one passed to the child.
+// A pointer to a fresh block is passed to a thread; the parent writes to the block through another pointer
+// to it, and the two threads hold different mutexes: the writes race.
 #include <pthread.h>
 #include <stdlib.h>
 

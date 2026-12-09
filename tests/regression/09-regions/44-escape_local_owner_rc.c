@@ -1,7 +1,6 @@
 // PARAM: --set ana.activated[+] region
-// The thread argument is a pointer variable whose region owner is a local
-// stack object. Escaping the member must publish that existing owner instead
-// of replacing the component with an unrelated synthetic owner.
+// The address of a local variable is passed to a thread, and the parent writes the variable directly
+// under a different mutex: the writes race.
 #include <pthread.h>
 
 pthread_mutex_t mutex1 = PTHREAD_MUTEX_INITIALIZER;

@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] "'region'" --set exp.region-offsets true
+// PARAM: --set ana.activated[+] "'region'"
 // The partition has the classes {c.a, g1} and {c.b, g2}; r = p->b through p = &c points
 // into g2's block, so the write through r races with the thread's write through g2.
 #include <pthread.h>

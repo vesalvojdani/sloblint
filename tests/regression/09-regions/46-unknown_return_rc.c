@@ -1,5 +1,6 @@
 // PARAM: --set ana.activated[+] region
-// An unknown pointer return must overwrite an earlier fresh-region fact.
+// A pointer to a fresh block is overwritten by the result of an unknown function in both threads
+// before the write: the writes go to an unknown shared object and race.
 #include <pthread.h>
 #include <stdlib.h>
 

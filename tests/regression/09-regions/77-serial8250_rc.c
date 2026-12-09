@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] "'region'" --enable exp.region-offsets
+// PARAM: --set ana.activated[+] "'region'"
 // tty = port->state->tty is loaded through port = &up->port; the unlocked read of
 // tty->stopped races with the locked write of T.stopped.
 #include <pthread.h>

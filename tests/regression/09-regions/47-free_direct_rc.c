@@ -1,5 +1,5 @@
 // PARAM: --set ana.activated[+] region --enable ana.race.free
-// Free events carry a pointer value; region access must classify its pointee.
+// A thread writes through a pointer to a block that the parent frees: the write and the free race.
 #include <pthread.h>
 #include <stdlib.h>
 

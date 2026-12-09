@@ -1,6 +1,6 @@
 // PARAM: --set ana.activated[+] region --set lib.activated[+] sv-comp
-// An untracked pointer value stored through a pointer-to-pointer formal must
-// weakly invalidate the caller cell instead of preserving its old freshness.
+// A function stores a pointer to one of two globals through a pointer-to-pointer parameter into a
+// variable that held a fresh block: the write goes to a shared global and races.
 #include <pthread.h>
 #include <stdlib.h>
 

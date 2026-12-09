@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] "'region'" --enable exp.region-offsets
+// PARAM: --set ana.activated[+] "'region'"
 // A struct holding a pointer is overwritten by a copy of another struct; the pointer then aliases gp, which the thread writes.
 #include <pthread.h>
 #include <stdlib.h>

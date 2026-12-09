@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] "'var_eq'"  --set ana.activated[+] "'symb_locks'"  --set ana.activated[+] "'region'"  --set exp.region-offsets true
+// PARAM: --set ana.activated[+] "'var_eq'"  --set ana.activated[+] "'symb_locks'"  --set ana.activated[+] "'region'"
 // h = &c.slot[i]; h += one makes h point to bucket 1 while main holds the lock c.m[i] of
 // bucket 0; the access through *h races with the thread's access under c.m[1].
 #include <pthread.h>

@@ -1,6 +1,6 @@
 // PARAM: --set ana.activated[+] region
-// Pointer data made unknown inside a fresh object must not inherit the fresh
-// region of the containing allocation and become spuriously local.
+// A pointer field of a fresh block is overwritten with an unknown value in both threads and then
+// dereferenced: the unknown pointee is shared, so the writes race.
 #include <pthread.h>
 #include <stdlib.h>
 

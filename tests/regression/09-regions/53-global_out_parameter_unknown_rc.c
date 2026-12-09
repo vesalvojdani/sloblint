@@ -1,6 +1,6 @@
 // PARAM: --set ana.activated[+] region --set lib.activated[+] sv-comp
-// An unknown store through a pointer-to-pointer formal must update a global
-// pointer cell represented in the region partition, not only local aliases.
+// A function sets a global pointer through a pointer-to-pointer parameter to one of two globals:
+// the worker writes through it while main writes the second global, so the writes race.
 #include <pthread.h>
 
 extern int __VERIFIER_nondet_int(void);

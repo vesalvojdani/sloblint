@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] "'region'" --set exp.region-offsets true
+// PARAM: --set ana.activated[+] "'region'"
 // arr[i] holds gp and arr[i + 1] a fresh block; after i++ and i-- the pointer read from
 // arr[i] points to gp's block, so the write through it races with the thread's write.
 #include <pthread.h>

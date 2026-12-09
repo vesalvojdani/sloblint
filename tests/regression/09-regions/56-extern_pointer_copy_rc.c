@@ -1,7 +1,6 @@
 // PARAM: --set ana.activated[+] region
-// A pointer global with no definition in this translation unit has an unknown
-// value. Copying it into a local must not turn its extern declaration into a
-// precise shared-region owner and hide the unknown pointee race.
+// A thread copies a pointer declared extern (value unknown) into a local and writes through it,
+// while main writes a global of the same type: the writes race.
 #include <pthread.h>
 
 struct payload {

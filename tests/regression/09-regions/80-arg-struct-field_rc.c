@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] "'region'" --enable exp.region-offsets
+// PARAM: --set ana.activated[+] "'region'"
 // The thread argument is a struct whose field points to heap memory that main also writes.
 #include <pthread.h>
 #include <stdlib.h>

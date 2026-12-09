@@ -1,6 +1,6 @@
 // PARAM: --set ana.activated[+] region --set lib.activated[+] sv-comp
-// An unrelatable assignment to a global pointer must invalidate its previous
-// region even when points-to analysis still reports only concrete targets.
+// A global pointer is assigned a nondeterministic choice between two globals after being set to one:
+// the worker writes through it while main writes the second global, so the writes race.
 #include <pthread.h>
 
 extern int __VERIFIER_nondet_int(void);

@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] "'region'" --enable exp.region-offsets
+// PARAM: --set ana.activated[+] "'region'"
 // q = p->peer is loaded through p = &tp->port and points to P2, a different struct port; the
 // write through q races with the other thread's write through direct.
 #include <pthread.h>

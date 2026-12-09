@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] "'region'" --set exp.region-offsets true
+// PARAM: --set ana.activated[+] "'region'"
 // p = slot[i] with i == 1, then i changes; the write through p races with the thread's write
 // to slot[1]->d.
 #include <pthread.h>

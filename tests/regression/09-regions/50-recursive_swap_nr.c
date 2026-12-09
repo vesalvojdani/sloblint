@@ -1,6 +1,6 @@
 // PARAM: --set ana.activated[+] region
-// Recursive calls reuse formal varinfos. Swapped actuals must be bound from a
-// single caller snapshot instead of sequentially clobbering each other.
+// A recursive function swaps its two pointer arguments once, so it returns the fresh block, which
+// belongs to the calling thread alone: the writes through the result do not race.
 #include <pthread.h>
 #include <stdlib.h>
 

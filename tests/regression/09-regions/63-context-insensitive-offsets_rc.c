@@ -1,5 +1,5 @@
-// PARAM: --enable ana.race.direct-arithmetic --set ana.activated[+] "'var_eq'" --set ana.activated[+] "'symb_locks'" --set ana.activated[+] "'region'" --set exp.region-offsets true --set ana.ctx_insens "['threadid','base','thread','threadflag','region','var_eq']"
-// Regression for #1300: mismatched field/index suffixes must overlap even
+// PARAM: --enable ana.race.direct-arithmetic --set ana.activated[+] "'var_eq'" --set ana.activated[+] "'symb_locks'" --set ana.activated[+] "'region'" --set ana.ctx_insens "['threadid','base','thread','threadflag','region','var_eq']"
+// Regression for goblint/analyzer#1300: mismatched field/index suffixes must overlap even
 // when the relevant analyses are context-insensitive.
 #include <pthread.h>
 

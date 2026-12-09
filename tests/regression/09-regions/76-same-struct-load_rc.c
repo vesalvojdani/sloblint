@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] "'region'" --enable exp.region-offsets
+// PARAM: --set ana.activated[+] "'region'"
 // back = port->owner is loaded through port = &t->port and points to the whole struct T;
 // the unlocked read of back->stopped races with the locked write of T.stopped.
 #include <pthread.h>

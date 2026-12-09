@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] "'var_eq'"  --set ana.activated[+] "'symb_locks'"  --set ana.activated[+] "'region'"  --set exp.region-offsets true
+// PARAM: --set ana.activated[+] "'var_eq'"  --set ana.activated[+] "'symb_locks'"  --set ana.activated[+] "'region'"
 // i is changed through a pointer after p = c.slot[i]; main's access through p under c.m[i],
 // now bucket 1's lock, races with the thread's access under bucket 0's lock.
 #include <pthread.h>

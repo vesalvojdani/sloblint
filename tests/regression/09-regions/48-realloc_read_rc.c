@@ -1,6 +1,6 @@
 // PARAM: --set ana.activated[+] region --disable ana.race.free
-// Without free-race events, realloc's old-buffer access is represented as a
-// read of a pointer value and must still be classified by its pointee region.
+// A thread writes through a pointer to a block that the parent passes to realloc: the write and the
+// realloc race (race on free is off, so realloc is seen as a read of the old block).
 #include <pthread.h>
 #include <stdlib.h>
 
