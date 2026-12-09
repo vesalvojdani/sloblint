@@ -95,8 +95,9 @@ struct
     | CastE (_, t, e) when isPointerType t && isPointerType (Cilfacade.typeOf e) -> strip_ptr_casts e
     | e -> e
 
-  (* names of a value: the table "Names of a value" *)
+  (* names *)
 
+  (** The names of the value of [e] in state [d]. *)
   let rec names l d (e: exp): Names.t =
     match e with
     | _ when CilType.Exp.equal e MyCFG.unknown_exp -> unknown_set ()
@@ -104,9 +105,9 @@ struct
     | AddrOf lv | StartOf lv -> addr_names l d lv
     | CastE (_, t, e') when isPointerType t && Cilfacade.isStructOrUnionType (pointee t) && Option.is_some (const_byte_arith e') ->
       (* container_of: an owner name with a path is cut to its variable if the variable has a sub-object
-         of the target type anywhere, and kept otherwise (a pointer to a struct type points into a variable
-         only at a sub-object of that type); byte arithmetic cast to any other pointer type is cut to the
-         variable below *)
+         of the target type anywhere, and kept otherwise, by item 5 of docs/user-guide/assumptions.md (a
+         variable is accessed through [T *] only where it has a sub-object of type [T]); byte arithmetic
+         cast to any other pointer type is cut to the variable by the next case *)
       let typ = pointee t in
       let cut ((_, p) as n) = match p with `NoOffset -> n | _ when Name.var_contains_type ~typ n -> Name.to_var n | _ -> n in
       cut_closed l cut (names l d (Option.get (const_byte_arith e')))
@@ -232,8 +233,7 @@ struct
     | Some lv -> store man man.local lv (D.ret au) ~index:`Kill
     | None -> man.local
 
-  (* Library tables (section "Transfer", library calls), completed from one pass over all specified library
-     functions. Arguments are counted from 0. *)
+  (* Library tables, by function name. Arguments are counted from 0. *)
 
   (* A table from function names to entries, built once; the first entry of a name counts. *)
   let table (l: (string * 'a) list): string -> 'a option =
@@ -367,8 +367,7 @@ struct
     let l = lookup man in
     let specified = LibraryFunctions.is_specified f in
     let special = desc.special args in
-    (* Base (special_unknown_invalidate in base.ml) invalidates all globals exactly for functions with
-       the InvalidateGlobals attribute, which unknown functions get from sem.unknown_function.invalidate.globals. *)
+    (* set [havoc] where Base invalidates all globals ([InvalidateGlobals]) *)
     if List.mem LibraryDesc.InvalidateGlobals desc.attrs then set_havoc man;
     let arg i = List.nth_opt args i in
     let names_of = function Some e -> names l d e | None -> Names.empty () in

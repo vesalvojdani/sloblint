@@ -138,7 +138,7 @@ let test_link _ =
   check_nothing (Names.empty ());
   check_nothing (Names.fresh ());
   check_nothing (ns [c_slot (Lval (var i))]);
-  (* bullet promotion *)
+  (* [link] promotes [•] *)
   let (gc, d) = link d0 (nsb [Name.of_var h]) in
   eq_names (ns [Name.of_var h]) (D.find p d);
   eq_names (ns [Name.of_var l; Name.of_var h]) (D.find q d);
@@ -225,7 +225,7 @@ let test_deref _ =
   eq_name (Name.of_var gw) (Name.deref ~typ:dev_t (Name.of_var gw));
   let ci = c_slot (Lval (var i)) in
   eq_name ci (Name.deref ~typ:list_head_t ci);
-  (* no prefix of the type: kept, a [T *] points into a variable only at a sub-object of type [T] *)
+  (* no prefix of the type: kept, by item 5 of docs/user-guide/assumptions.md *)
   eq_name ci (Name.deref ~typ:s_t ci);
   eq_name (unknown ()) (Name.deref ~typ:s_t (unknown ()))
 

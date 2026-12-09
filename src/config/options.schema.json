@@ -1963,7 +1963,7 @@
         },
         "region-offsets": {
           "title": "exp.region-offsets",
-          "description": "No effect: region names no longer carry offsets inside heap blocks. Kept so that existing configurations remain valid.",
+          "description": "Has no effect; kept so that existing configurations remain valid.",
           "type": "boolean",
           "default": false
         },

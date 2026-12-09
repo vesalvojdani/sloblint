@@ -144,8 +144,8 @@ struct
 
   (** The name reached through a pointer of type [typ *]: the longest prefix whose sub-object has type
       [typ] (up to attributes and typedefs); if none, the variable for a character or void [typ], else the
-      name itself (a [typ *] points into a variable only at a sub-object of type [typ]). A name without a
-      path, and a dummy, stay. *)
+      name itself, by item 5 of docs/user-guide/assumptions.md (a variable is accessed through [typ *] only
+      where it has a sub-object of type [typ]). A name without a path, and a dummy, stay. *)
   let deref ~(typ: typ) ((v, p) as n: t): t =
     match p with
     | `NoOffset -> n
@@ -297,8 +297,7 @@ let owners (c: Names.t): varinfo list =
 
 (** [closure find s]: to a fixpoint, each name [(v, π)] of [s] with [v] not [#unknown] joined with the
     classes of [find v] that overlap it; [•] and names overlapping no class kept. [#unknown] is never
-    looked up: a closure holding it is top whatever else it holds. Classes of different variables may be
-    at different stages of merging; the fixpoint over all names reached gives the closure in their join. *)
+    looked up: a closure holding it is top whatever else it holds. *)
 let closure (find: varinfo -> Part.t) (s: Names.t): Names.t =
   let seen = ref [] in
   let find v = match List.assoc_opt v !seen with
@@ -351,14 +350,14 @@ struct
       map_sets (Names.replace x (BinOp (inv, Lval (Var y, NoOffset), c, t))) d
     | _ -> kill x d
 
-  (** Replace [•] by [o] in every set holding it (bullet promotion). *)
+  (** Replace [•] by [o] in every set holding it. *)
   let promote o = map_sets (Names.promote o)
 end
 
-(** [link d s]: connect the regions of [s] (Transfer section). With [s⁻] = [s] without [•]: nothing if
+(** [link d s]: connect the names of [s]. With [s⁻] = [s] without [•]: nothing if
     [s⁻] is empty; otherwise [•] is promoted to [s⁻] in [d], and the class [s⁻] cut before the first index
     is returned, to be contributed to the unknown of each of its {!owners}, unless [s⁻] is one symbolic
-    name. [s⁻] and its closure have the same closure, and every consumer closes a set before using it. *)
+    name. *)
 let link (d: D.t) (s: Names.t): Names.t option * D.t =
   let o = Names.remove_bullet s in
   if Names.is_empty o then (None, d) else
@@ -367,10 +366,7 @@ let link (d: D.t) (s: Names.t): Names.t option * D.t =
     else (Some (Names.map_names Name.cut_first_index o), d)
 
 (** [cut_closed l cut s]: the names a pointer with names [s] may point into after [cut] moves it within
-    its target: [cut] applied to [s] and to those names of the closure of [s] that [cut] changes, because
-    a pointer loaded from memory has only the cell's name and the variable it points into is known only
-    through the partition. The closure of the result is that of [cut] applied to the closure of [s], and
-    the result stays small (it is also stored in the context). *)
+    its target: [cut] applied to [s] and to those names of the closure of [s] that [cut] changes. *)
 let cut_closed (l: lookup) (cut: Name.t -> Name.t) (s: Names.t): Names.t =
   if not (Names.exists (function `Left _ -> true | `Right () -> false) s) then s else
     let changed = Names.filter (function `Left n -> not (Name.equal (cut n) n) | `Right () -> false) (closure l.find s) in
