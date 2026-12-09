@@ -158,14 +158,23 @@ struct
   let name () = "region"
 
   type marshal = Dummy.Arg.marshal
-  let init marshal = Dummy.Arg.unmarshal marshal
+  let init marshal = Dummy.unmarshal marshal
   let finalize () = Dummy.Arg.marshal ()
 
   (* variables *)
 
   let tracked (v: varinfo) = not v.vglob && not v.vaddrof
 
-  let is_aggregate t = match unrollType t with TComp _ | TArray _ -> true | _ -> false
+  (* The formals and locals of [f]. *)
+  let locals (f: fundec) = f.sformals @ f.slocals
+
+  (* Is [f] defined in the analysed program? *)
+  let has_definition (f: varinfo) = match Cilfacade.find_varinfo_fundec f with _ -> true | exception Not_found -> false
+
+  let is_aggregate_type t = match unrollType t with TComp _ | TArray _ -> true | _ -> false
+  (* Is [(x, o)] the whole of [x], which is not an aggregate? *)
+  let is_scalar_var (x: varinfo) o = o = NoOffset && not (is_aggregate_type x.vtype)
+
   let ptr_or_agg t = match unrollType t with
     | TPtr _ | TComp _ | TArray _ | TBuiltin_va_list _ -> true
     | _ -> false
@@ -229,22 +238,25 @@ struct
     | _ when CilType.Exp.equal e MyCFG.unknown_exp -> unknown_set ()
     | Lval lv -> lval_names l d lv
     | AddrOf lv | StartOf lv -> addr_names l d lv
-    | CastE (_, t, e') when isPointerType t && Cilfacade.isStructOrUnionType (pointee t) && Option.is_some (const_byte_arith e') ->
-      (* container_of: an owner name with a path is cut to its variable if the variable has a sub-object
-         of the target type anywhere, and kept otherwise, by item 5 of docs/user-guide/assumptions.md (a
-         variable is accessed through [T *] only where it has a sub-object of type [T]); byte arithmetic
-         cast to any other pointer type is cut to the variable by the next case *)
-      let typ = pointee t in
-      let cut ((_, p) as n) = match p with `NoOffset -> n | _ when Name.var_contains_type ~typ n -> Name.to_var n | _ -> n in
-      cut_closed l cut (names l d (Option.get (const_byte_arith e')))
     | CastE (_, t, e') ->
-      let from_int = not (ptr_or_agg (Cilfacade.typeOf e')) in
-      if isPointerType t && from_int then
-        if isZero (Cil.constFold true e') then Names.empty ()
-        else
-          let n = names l d e' in
-          if Names.is_empty n || reads_memory e' then with_unknown n else n
-      else names l d e'
+      let container_of = if isPointerType t && Cilfacade.isStructOrUnionType (pointee t) then const_byte_arith e' else None in
+      (match container_of with
+       | Some ptr ->
+         (* container_of: an owner name with a path is cut to its variable if the variable has a sub-object
+            of the target type anywhere, and kept otherwise, by item 5 of docs/user-guide/assumptions.md (a
+            variable is accessed through [T *] only where it has a sub-object of type [T]); byte arithmetic
+            cast to any other pointer type is cut to the variable by the [BinOp] case *)
+         let typ = pointee t in
+         let cut ((_, p) as n) = match p with `NoOffset -> n | _ when Name.var_contains_type ~typ n -> Name.to_var n | _ -> n in
+         cut_closed l cut (names l d ptr)
+       | None ->
+         let from_int = not (ptr_or_agg (Cilfacade.typeOf e')) in
+         if isPointerType t && from_int then
+           if isZero (Cil.constFold true e') then Names.empty ()
+           else
+             let n = names l d e' in
+             if Names.is_empty n || reads_memory e' then with_unknown n else n
+         else names l d e')
     | UnOp (LNot, _, _) -> Names.empty ()
     | UnOp ((Neg | BNot), e', _) -> cut_closed l Name.to_var (names l d e')
     | Real e' | Imag e' -> names l d e'
@@ -264,7 +276,7 @@ struct
     let t = Cilfacade.typeOfLval lv in
     match host with
     | Var x when tracked x ->
-      if ptr_or_agg t || (o = NoOffset && not (is_aggregate x.vtype)) || passes_union o then D.find x d
+      if ptr_or_agg t || is_scalar_var x o || passes_union o then D.find x d
       else Names.empty ()
     | _ ->
       let cell = addr_names l d lv in
@@ -306,7 +318,7 @@ struct
   let store man d (lv: lval) (n: Names.t) ~index =
     match lv with
     | Var x, o when tracked x ->
-      if o = NoOffset && not (is_aggregate x.vtype) then
+      if is_scalar_var x o then
         let d = D.set x n d in
         match index with `Assign e -> D.index_assigned x e d | `Kill -> D.kill x d
       else if ptr_or_agg (Cilfacade.typeOfLval lv) then D.set x (Names.join (D.find x d) n) d
@@ -337,7 +349,7 @@ struct
 
   let enter man (lval: lval option) (f: fundec) (args: exp list): (D.t * D.t) list =
     let l = lookup man in
-    let locals = f.sformals @ f.slocals in
+    let locals = locals f in
     let actuals = List.map (fun e -> Names.cut_vars locals (names l man.local e)) args in
     [man.local, bind_formals man (D.entry ()) f.sformals actuals]
 
@@ -345,11 +357,11 @@ struct
     let r = match exp with Some e -> names (lookup man) man.local e | None -> Names.empty () in
     let d = D.set_ret r man.local in
     let d =
-      if G.flag (man.global (V.thread f.svar)) then link man d (Names.join r (Names.of_name (Name.of_var (Dummy.threadret ()))))
+      if G.flag (man.global (V.thread f.svar)) then link man d (Names.join r (threadret_set ()))
       else d
     in
-    let locals = f.sformals @ f.slocals in
-    (D.M.empty (), Names.cut_vars locals (D.ret d), Names.cut_vars locals (D.fresh_in d))
+    let locals = locals f in
+    D.make ~vars:(D.M.empty ()) ~ret:(Names.cut_vars locals (D.ret d)) ~fresh_in:(Names.cut_vars locals (D.fresh_in d))
 
   let combine_env man lval fexp f args fc (au: D.t) f_ask =
     promote_from_callee ~callee_fresh_in:(D.fresh_in au) man.local
@@ -591,13 +603,12 @@ struct
     man.sideg (V.thread f) (G.of_flag true);
     let l = lookup man in
     let a = List.fold_left (fun acc e -> Names.join acc (names l man.local e)) (Names.empty ()) args in
-    match Cilfacade.find_varinfo_fundec f with
-    | _ -> link man man.local (Names.join a (Names.of_name (Name.of_var (Dummy.arg f))))
-    | exception Not_found ->
-      (* a thread running code that is not analysed: as a call without definition (Base.threadenter
-         invalidates through special_unknown_invalidate) *)
-      if List.mem LibraryDesc.InvalidateGlobals (LibraryFunctions.find ~nowarn:true f).attrs then set_havoc man;
+    if has_definition f then link man man.local (Names.join a (Names.of_name (Name.of_var (Dummy.arg f))))
+    else (
+      (* a thread running code that is not analysed: as a call without definition *)
+      if invalidates_globals (LibraryFunctions.find ~nowarn:true f) then set_havoc man;
       link man man.local (with_unknown a)
+    )
 
   (* answers *)
 
@@ -605,7 +616,7 @@ struct
     match q with
     | Queries.Regions e ->
       let l = lookup man in
-      List.fold_left (fun ls n -> Queries.LS.add n ls) (Queries.LS.empty ()) (regions l (access_names l man.local e))
+      Queries.LS.of_list (regions l (access_names l man.local e))
     | _ -> Queries.Result.top q
 
   let access man (a: Queries.access): A.t =

@@ -29,12 +29,24 @@ struct
       let typ _ = voidType
     end)
 
+  (* The [vid]s of the varinfos of [Arg]. *)
+  let arg_vids: (int, unit) Hashtbl.t = Hashtbl.create 113
+
   (** [f#arg]: what the argument of thread function [f] points to; one varinfo per [f]. *)
-  let arg (f: varinfo) = Arg.to_varinfo f
+  let arg (f: varinfo) =
+    let v = Arg.to_varinfo f in
+    Hashtbl.replace arg_vids v.vid ();
+    v
+
+  (** Restore the varinfos of [Arg] (see {!RichVarinfo.VarinfoMap.unmarshal}). *)
+  let unmarshal m =
+    Arg.unmarshal m;
+    Hashtbl.reset arg_vids;
+    List.iter (fun (_, v) -> Hashtbl.replace arg_vids v.vid ()) (Arg.bindings ())
 
   (** True exactly for the dummies. *)
   let is_dummy (v: varinfo) =
-    V.equal v (unknown ()) || V.equal v (threadret ()) || List.exists (fun (_, a) -> V.equal v a) (Arg.bindings ())
+    V.equal v (unknown ()) || V.equal v (threadret ()) || Hashtbl.mem arg_vids v.vid
 end
 
 (** A name [(v, π)]: sub-object [π] of owner [v] and everything below it. *)
@@ -122,9 +134,12 @@ struct
   (** Indices replaced by the unknown index, for access answers. *)
   let drop_indices ((v, p): t): t = (v, Offset.Exp.top_indices p)
 
+  let typsig_equal (s1: typsig) (s2: typsig) = Stdlib.compare s1 s2 = 0
+
+  (** Equal types up to attributes and typedefs. *)
   let same_type t1 t2 =
     let sg t = typeSigWithAttrs (fun _ -> []) t in
-    Stdlib.compare (sg t1) (sg t2) = 0
+    typsig_equal (sg t1) (sg t2)
 
   let rec contains_type t typ =
     same_type t typ ||
@@ -151,7 +166,7 @@ struct
     | `NoOffset -> n
     | _ when Dummy.is_dummy v -> n
     | _ ->
-      let type_at o = try Some (Path.type_of ~base:v.vtype o) with _ -> None in
+      let type_at o = try Some (Path.type_of ~base:v.vtype o) with Offset.Type_of_error _ -> None in
       let ok o = match type_at o with Some t -> same_type t typ | None -> false in
       match List.find_opt ok (List.rev (prefixes p)) with
       | Some q -> (v, q)
@@ -321,6 +336,9 @@ struct
   include Lattice.Prod3 (M) (Names) (Names)
   let name () = "region local"
 
+  (** The state with [vars], [ret] and [fresh_in]. *)
+  let make ~vars ~ret ~fresh_in = ((vars, ret, fresh_in): t)
+
   (** Names held by tracked [x]; empty if unbound. *)
   let find x ((m, _, _): t) = M.find x m
   let set x s ((m, r, f): t): t = (M.add x s m, r, f)
@@ -329,7 +347,7 @@ struct
   let set_ret r ((m, _, f): t): t = (m, r, f)
 
   (** Entry state: nothing bound, [fresh_in = {•}]. *)
-  let entry (): t = (M.empty (), Names.empty (), Names.fresh ())
+  let entry (): t = make ~vars:(M.empty ()) ~ret:(Names.empty ()) ~fresh_in:(Names.fresh ())
 
   (** Apply [f] to every set: variables, [ret] and [fresh_in]. *)
   let map_sets f ((m, r, fi): t): t = (M.map f m, f r, f fi)
@@ -346,7 +364,7 @@ struct
     | _ when not (mentions x d) -> d
     | Lval (Var y, NoOffset) when V.equal x y -> d
     | BinOp ((PlusA | MinusA) as op, Lval (Var y, NoOffset), (Const _ as c), t) when V.equal x y ->
-      let inv = if op = PlusA then MinusA else PlusA in
+      let inv = match op with PlusA -> MinusA | _ -> PlusA in
       map_sets (Names.replace x (BinOp (inv, Lval (Var y, NoOffset), c, t))) d
     | _ -> kill x d
 
