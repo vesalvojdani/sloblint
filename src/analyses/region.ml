@@ -433,12 +433,17 @@ struct
     let written = List.map fst (accessed desc ~kind:Write args) in
     List.filter (fun ((i, _) as a) -> not (List.mem i written) && holds_pointer (own_target a)) (accessed desc ~kind:Read args)
 
+  (* The cell a function of [stores_through] stores into through argument [e]. *)
+  let stored_cell e: lval = (Mem (strip_ptr_casts e), NoOffset)
+
   (** The names that escape to code that is not analysed, to be linked with [#unknown]: for a function
       without specification, the names of all arguments; otherwise the names of the argument the function
       keeps ([Globalize], [keeps_arg]) and, for an [Unknown] special, the memory reached by the
       arguments of [written_with_pointers] and [read_with_pointers] other than the [T **] arguments of
       [writes_arg_through]. For a function of [stores_through] the arguments it only reads are left out:
-      they are the stored value, which [store_through] stores. *)
+      they are the stored value, which [store_through] stores; so are its target and its [back] argument
+      when they point to a cell of pointer or aggregate type, which [store_through] links with the value
+      stored into it. *)
   let escaping_names l d (f: varinfo) (desc: LibraryDesc.t) special ~specified (args: arg list) =
     if not specified then names_of_args l d args
     else
@@ -451,7 +456,10 @@ struct
       let buffer (_, e) = if isPointerType (Cilfacade.typeOf e) then access_names l d e else names l d e in
       let buffers args = List.fold_left (fun acc a -> Names.join acc (buffer a)) (Names.empty ()) args in
       let accessed = match special with
-        | Unknown when Option.is_some (stores_through.find f.vname) -> buffers (written_with_pointers f desc args)
+        | Unknown when Option.is_some (stores_through.find f.vname) ->
+          let { back; _ } = Option.get (stores_through.find f.vname) in
+          let stored (i, e) = (i = 0 || Some i = back) && ptr_or_agg (Cilfacade.typeOfLval (stored_cell e)) in
+          buffers (List.filter (fun a -> not (stored a)) (written_with_pointers f desc args))
         | Unknown ->
           let through = Option.value ~default:[] (writes_arg_through.find f.vname) in
           let mine (i, _) = not (List.mem i through) in
@@ -480,8 +488,8 @@ struct
     | Some { value; returns_old; back }, LibraryDesc.Unknown when specified ->
       (match arg_at args 0 with
        | Some target ->
-         let target = (Mem (strip_ptr_casts target), NoOffset) in
-         let through e = lval_names l d (Mem (strip_ptr_casts e), NoOffset) in
+         let target = stored_cell target in
+         let through e = lval_names l d (stored_cell e) in
          let value = match value with
            | Val i -> names_of_arg l d (arg_at args i)
            | Ptr i -> Option.fold ~none:(Names.empty ()) ~some:through (arg_at args i)
@@ -489,7 +497,7 @@ struct
          let old = lval_names l d target in
          let d = store man d target value ~index:`Kill in
          let d = match Option.bind back (arg_at args) with
-           | Some e -> store man d (Mem (strip_ptr_casts e), NoOffset) old ~index:`Kill
+           | Some e -> store man d (stored_cell e) old ~index:`Kill
            | None -> d
          in
          (d, if returns_old then Some old else None)
