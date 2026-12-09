@@ -78,68 +78,108 @@ let test_set_join _ =
 
 let gf = (g, `Field (fld w_ci "f", `NoOffset))
 let gh = (g, `Field (fld w_ci "h", `NoOffset))
-let glob part = (part, false, G.Funs.empty ())
+(* Lookup in one partition [p]: the classes with a name of [v]. *)
+let lk ?(havoc = false) p = {
+  find = (fun v -> Part.filter (fun c -> List.exists (Basetype.Variables.equal v) (owners c)) p);
+  havoc = (fun () -> havoc);
+}
+
+(* Lookup in per-variable unknowns, as the analysis stores them: each class added to the unknown of each of
+   its owners. *)
+let stored classes =
+  let tbl = Hashtbl.create 8 in
+  List.iter (fun c -> List.iter (fun v ->
+      Hashtbl.replace tbl v.vid (Part.add c (Option.value ~default:(Part.empty ()) (Hashtbl.find_opt tbl v.vid)))) (owners c)) classes;
+  { find = (fun v -> Option.value ~default:(Part.empty ()) (Hashtbl.find_opt tbl v.vid)); havoc = (fun () -> false) }
 
 let test_partition _ =
   let pa = Part.add (ns [gf; Name.of_var h]) (Part.add (ns [gh; Name.of_var gs]) (Part.empty ())) in
   assert_equal ~printer:string_of_int 2 (Part.cardinal pa);
-  eq_names (ns [Name.of_var g; Name.of_var h; Name.of_var gs]) (G.closure (glob pa) (ns [Name.of_var g]));
-  eq_names (nsb [gf; Name.of_var h]) (G.closure (glob pa) (nsb [gf]));
-  eq_names (ns [Name.of_var c]) (G.closure (glob pa) (ns [Name.of_var c]));
+  eq_names (ns [Name.of_var g; Name.of_var h; Name.of_var gs]) (closure (lk pa).find (ns [Name.of_var g]));
+  eq_names (nsb [gf; Name.of_var h]) (closure (lk pa).find (nsb [gf]));
+  eq_names (ns [Name.of_var c]) (closure (lk pa).find (ns [Name.of_var c]));
   let pb = Part.add (ns [Name.of_var g]) pa in
   assert_equal ~printer:string_of_int 1 (Part.cardinal pb);
   assert_bool "leq" (Part.leq pa pb && not (Part.leq pb pa));
-  (* closures are cached per partition: a changed partition gives its own answer, and back again *)
-  eq_names (nsb [Name.of_var g; Name.of_var h; Name.of_var gs]) (G.closure (glob pb) (nsb [gf]));
-  eq_names (nsb [gf; Name.of_var h]) (G.closure (glob pa) (nsb [gf]));
-  eq_names (ns [Name.of_var c]) (G.closure (glob pb) (ns [Name.of_var c]));
+  eq_names (nsb [Name.of_var g; Name.of_var h; Name.of_var gs]) (closure (lk pb).find (nsb [gf]));
+  eq_names (nsb [gf; Name.of_var h]) (closure (lk pa).find (nsb [gf]));
+  eq_names (ns [Name.of_var c]) (closure (lk pb).find (ns [Name.of_var c]));
   assert_bool "join" (Part.equal pb (Part.join pa (Part.add (ns [Name.of_var g]) (Part.empty ()))))
+
+let test_unknown_no_connect _ =
+  (* {g.f, #unknown} and {h, #unknown}: #unknown has no unknown, so the classes stay apart, yet every
+     closure reaching either holds #unknown *)
+  let l = stored [ns [gf; unknown ()]; ns [Name.of_var h; unknown ()]] in
+  eq_names (ns [gf; unknown ()]) (closure l.find (ns [gf]));
+  eq_names (ns [Name.of_var h; unknown ()]) (closure l.find (ns [Name.of_var h]));
+  assert_bool "top" (is_top l (ns [gf]) && is_top l (ns [Name.of_var h]));
+  eq_names (ns [gh]) (closure l.find (ns [gh]));
+  eq_names (ns [unknown ()]) (closure l.find (ns [unknown ()]));
+  assert_equal ~printer:string_of_int 0 (List.length (owners (ns [unknown ()])))
+
+let test_merge_stages _ =
+  (* {g,h} at g, {g,h,gs} at h, {h,gs} at gs: the closure from any name is that in the joined partition *)
+  let cg = ns [Name.of_var g; Name.of_var h] and ch = ns [Name.of_var g; Name.of_var h; Name.of_var gs]
+  and cs = ns [Name.of_var h; Name.of_var gs] in
+  let tbl v = if v == g then Part.singleton cg else if v == h then Part.singleton ch else if v == gs then Part.singleton cs else Part.empty () in
+  let joined = lk (Part.add cg (Part.add ch (Part.add cs (Part.empty ())))) in
+  List.iter (fun s -> eq_names (closure joined.find s) (closure tbl s))
+    [ns [Name.of_var gs]; ns [gf]; nsb [Name.of_var h]; ns [Name.of_var c]];
+  eq_names ch (closure tbl (ns [Name.of_var gs]))
 
 let d0 = D.set q (nsb [Name.of_var l]) (D.set p (Names.fresh ()) (D.entry ()))
 
+let class_is c = function Some c' -> Names.equal c c' | None -> false
+
 let test_link _ =
-  let g0 = G.bot () in
   let check_nothing s =
-    let (gc, d) = link g0 d0 s in
-    assert_bool "no contribution" (G.is_bot gc); assert_bool "same state" (D.equal d d0) in
+    let (gc, d) = link d0 s in
+    assert_bool "no contribution" (Option.is_none gc); assert_bool "same state" (D.equal d d0) in
   check_nothing (Names.empty ());
   check_nothing (Names.fresh ());
   check_nothing (ns [c_slot (Lval (var i))]);
   (* bullet promotion *)
-  let (gc, d) = link g0 d0 (nsb [Name.of_var h]) in
+  let (gc, d) = link d0 (nsb [Name.of_var h]) in
   eq_names (ns [Name.of_var h]) (D.find p d);
   eq_names (ns [Name.of_var l; Name.of_var h]) (D.find q d);
   eq_names (ns [Name.of_var h]) (D.fresh_in d);
-  assert_bool "class" (Part.equal (Part.add (ns [Name.of_var h]) (Part.empty ())) (G.part gc));
+  assert_bool "class" (class_is (ns [Name.of_var h]) gc);
+  (* a single index-free name is a class of its own *)
+  assert_bool "single" (class_is (ns [gf]) (fst (link d0 (ns [gf]))));
+  (* promoted to the set itself, not to its closure; same closure *)
+  let la = lk (Part.singleton (ns [Name.of_var h; gf])) in
+  let (_, d) = link d0 (nsb [Name.of_var h]) in
+  eq_names (closure la.find (ns [Name.of_var h])) (closure la.find (D.find p d));
   (* bullet with one symbolic name: promoted, not added *)
-  let (gc, d) = link g0 d0 (nsb [c_slot (Lval (var i))]) in
+  let (gc, d) = link d0 (nsb [c_slot (Lval (var i))]) in
   eq_names (ns [c_slot (Lval (var i))]) (D.find p d);
-  assert_bool "not added" (G.is_bot gc);
+  assert_bool "not added" (Option.is_none gc);
   (* two indexed names of one array collapse to the family *)
-  let (gc, _) = link g0 d0 (ns [c_slot (Lval (var i)); c_slot (Lval (var j))]) in
-  assert_bool "family" (Part.equal (Part.add (ns [c_slot_family]) (Part.empty ())) (G.part gc));
+  let (gc, _) = link d0 (ns [c_slot (Lval (var i)); c_slot (Lval (var j))]) in
+  assert_bool "family" (class_is (ns [c_slot_family]) gc);
   (* indexed name with another name: cut before the first index *)
-  let (gc, _) = link g0 d0 (ns [c_slot (Lval (var i)); Name.of_var h]) in
-  assert_bool "cut" (Part.equal (Part.add (ns [c_slot_family; Name.of_var h]) (Part.empty ())) (G.part gc));
+  let (gc, _) = link d0 (ns [c_slot (Lval (var i)); Name.of_var h]) in
+  assert_bool "cut" (class_is (ns [c_slot_family; Name.of_var h]) gc);
   (* #unknown *)
-  let (gc, d) = link g0 d0 (nsb [unknown ()]) in
+  let (gc, d) = link d0 (nsb [unknown ()]) in
   eq_names (ns [unknown ()]) (D.find p d);
-  assert_bool "top" (is_top gc (D.find p d));
-  assert_bool "top via class" (is_top (G.join gc (G.of_class (ns [unknown (); Name.of_var h]))) (ns [Name.of_var h]))
+  assert_bool "no owner" (match gc with Some c -> owners c = [] | None -> false);
+  assert_bool "top" (is_top (lk (Part.empty ())) (D.find p d));
+  assert_bool "top via class" (is_top (stored [ns [unknown (); Name.of_var h]]) (ns [Name.of_var h]))
 
 let test_private_top _ =
-  let g0 = G.bot () in
+  let g0 = lk (Part.empty ()) in
   assert_bool "private" (is_private g0 (nsb [Name.of_var l]));
-  let g1 = G.of_class (ns [Name.of_var l; Name.of_var h]) in
+  let g1 = lk (Part.singleton (ns [Name.of_var l; Name.of_var h])) in
   assert_bool "not private" (not (is_private g1 (ns [Name.of_var l])));
-  let gh = G.join g0 (G.set_havoc ()) in
+  let gh = lk ~havoc:true (Part.empty ()) in
   assert_bool "havoc top" (is_top gh (ns [Name.of_var h]));
   assert_bool "havoc fresh" (not (is_top gh (Names.fresh ())));
   assert_bool "havoc private" (not (is_top gh (ns [Name.of_var l])));
   assert_bool "no havoc" (not (is_top g0 (ns [Name.of_var h])))
 
 let test_classify _ =
-  let g0 = G.bot () in
+  let g0 = lk (Part.empty ()) in
   eq_answer NoOpinion (classify g0 (Names.empty ()));
   eq_answer Fresh (classify g0 (Names.fresh ()));
   eq_answer Fresh (classify g0 (nsb [Name.of_var l]));
@@ -192,13 +232,13 @@ let test_deref _ =
 let test_deref_closure _ =
   (* gw = &d.w links {gw, d.w}; a pointer loaded from gw and cast to struct dev * reaches d *)
   let d_w = (d_var, `Field (fld dev_ci "w", `NoOffset)) in
-  let gc = G.of_class (ns [Name.of_var gw; d_w]) in
+  let gc = lk (Part.singleton (ns [Name.of_var gw; d_w])) in
   let r = deref gc ~typ:dev_t (ns [Name.of_var gw]) in
   assert_bool "covers d" (Names.leq (ns [Name.of_var d_var]) r);
-  assert_bool "overlaps d.buf" (Names.overlaps (G.closure gc r) (ns [(d_var, `Field (fld dev_ci "buf", `NoOffset))]));
+  assert_bool "overlaps d.buf" (Names.overlaps (closure gc.find r) (ns [(d_var, `Field (fld dev_ci "buf", `NoOffset))]));
   (* at the member's own type nothing is cut *)
   eq_names (ns [Name.of_var gw]) (deref gc ~typ:list_head_t (ns [Name.of_var gw]));
-  eq_names (ns [Name.of_var gw]) (deref (G.bot ()) ~typ:dev_t (ns [Name.of_var gw]))
+  eq_names (ns [Name.of_var gw]) (deref (lk (Part.empty ())) ~typ:dev_t (ns [Name.of_var gw]))
 
 let test_contains _ =
   assert_bool "field" (Name.var_contains_type ~typ:list_head_t (Name.of_var d_var));
@@ -223,6 +263,8 @@ let tests =
     "overlap_join" >:: test_overlap_join;
     "set_join" >:: test_set_join;
     "partition" >:: test_partition;
+    "unknown_no_connect" >:: test_unknown_no_connect;
+    "merge_stages" >:: test_merge_stages;
     "link" >:: test_link;
     "private_top" >:: test_private_top;
     "classify" >:: test_classify;

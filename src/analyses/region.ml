@@ -3,7 +3,7 @@
     Every value that may hold a pointer has a set of names: owner sub-objects it is connected to, and [•]
     for blocks not yet reachable from any owner. Tracked locals (not global, address never taken) are
     mapped flow-sensitively; every store into memory links the names involved in a flow-insensitive
-    partition (see {!RegionDomain}). Region answers accesses only for allocated blocks.
+    partition, stored per owner variable (see {!RegionDomain}). Region answers accesses only for allocated blocks.
 
     @see <https://doi.org/10.1007/978-3-642-03237-0_13> Seidl, H., Vojdani, V. Region Analysis for Race Detection. *)
 
@@ -19,10 +19,18 @@ struct
   module G = RegionDomain.G
   include Analyses.ValueContexts (D)
 
+  (** Global unknowns: [`Left v] the classes with a name of owner [v]; [`Middle ()] the [havoc] flag;
+      [`Right f] whether function [f] is started as a thread. *)
   module V =
   struct
-    include Printable.UnitConf (struct let name = "partitions" end)
+    include Printable.Either3Conf (struct include Printable.DefaultConf let expand3 = false end)
+        (struct include CilType.Varinfo let name () = "owner" end)
+        (Printable.UnitConf (struct let name = "havoc" end))
+        (struct include CilType.Varinfo let name () = "thread" end)
     include StdV
+    let owner v: t = `Left v
+    let havoc: t = `Middle ()
+    let thread f: t = `Right f
   end
 
   module A = RegionDomain.Answer
@@ -89,72 +97,80 @@ struct
 
   (* names of a value: the table "Names of a value" *)
 
-  let rec names g d (e: exp): Names.t =
+  let rec names l d (e: exp): Names.t =
     match e with
     | _ when CilType.Exp.equal e MyCFG.unknown_exp -> unknown_set ()
-    | Lval lv -> lval_names g d lv
-    | AddrOf lv | StartOf lv -> addr_names g d lv
+    | Lval lv -> lval_names l d lv
+    | AddrOf lv | StartOf lv -> addr_names l d lv
     | CastE (_, t, e') when isPointerType t && Cilfacade.isStructOrUnionType (pointee t) && Option.is_some (const_byte_arith e') ->
       (* container_of: an owner name with a path is cut to its variable if the variable has a sub-object
          of the target type anywhere, and kept under assumption W otherwise; byte arithmetic cast to any
          other pointer type is cut to the variable below *)
       let typ = pointee t in
       let cut ((_, p) as n) = match p with `NoOffset -> n | _ when Name.var_contains_type ~typ n -> Name.to_var n | _ -> n in
-      Names.map_names cut (names g d (Option.get (const_byte_arith e')))
+      Names.map_names cut (names l d (Option.get (const_byte_arith e')))
     | CastE (_, t, e') ->
       let from_int = not (ptr_or_agg (Cilfacade.typeOf e')) in
       if isPointerType t && from_int then
         if isZero (Cil.constFold true e') then Names.empty ()
         else
-          let n = names g d e' in
+          let n = names l d e' in
           if Names.is_empty n || reads_memory e' then with_unknown n else n
-      else names g d e'
+      else names l d e'
     | UnOp (LNot, _, _) -> Names.empty ()
-    | UnOp ((Neg | BNot), e', _) -> Names.map_names Name.to_var (names g d e')
-    | Real e' | Imag e' -> names g d e'
+    | UnOp ((Neg | BNot), e', _) -> Names.map_names Name.to_var (names l d e')
+    | Real e' | Imag e' -> names l d e'
     | BinOp ((Lt | Gt | Le | Ge | Eq | Ne | LAnd | LOr | MinusPP), _, _, _) -> Names.empty ()
     | BinOp ((PlusPI | IndexPI | MinusPI), p, i, _) ->
-      let n = names g d p in
+      let n = names l d p in
       if is_byte_type (pointee (Cilfacade.typeOf p)) then Names.map_names Name.to_var n
       else Names.map_names (fun n -> if Name.is_symbolic n then Name.cut_last_index n else Name.to_var n) n
     | BinOp (_, a, b, _) ->
       (* integer arithmetic and bit operations: an address moved as an integer may land anywhere in its variable *)
-      Names.map_names Name.to_var (Names.join (names g d a) (names g d b))
-    | Question (_, a, b, _) -> Names.join (names g d a) (names g d b)
+      Names.map_names Name.to_var (Names.join (names l d a) (names l d b))
+    | Question (_, a, b, _) -> Names.join (names l d a) (names l d b)
     | Const _ | SizeOf _ | SizeOfE _ | SizeOfStr _ | AlignOf _ | AlignOfE _ | AddrOfLabel _ -> Names.empty ()
 
   (* The value read from lvalue [lv]. *)
-  and lval_names g d ((host, o) as lv) =
+  and lval_names l d ((host, o) as lv) =
     let t = Cilfacade.typeOfLval lv in
     match host with
     | Var x when tracked x ->
       if ptr_or_agg t || (o = NoOffset && not (is_aggregate x.vtype)) || passes_union o then D.find x d
       else Names.empty ()
     | _ ->
-      let cell = addr_names g d lv in
-      if ptr_or_agg t || passes_union o || is_private g cell then cell else Names.empty ()
+      let cell = addr_names l d lv in
+      if ptr_or_agg t || passes_union o || is_private l cell then cell else Names.empty ()
 
   (* The names of the memory denoted by [lv] (its address). *)
-  and addr_names g d (host, o) =
+  and addr_names l d (host, o) =
     match host with
     | Var v when isFunctionType v.vtype -> Names.empty ()
     | Var v -> name_at v o
-    | Mem p -> deref g d p
+    | Mem p -> deref l d p
 
   (* Names of the memory reached through pointer [p]: the closure of its names, cut to its pointee type. *)
-  and deref g d p = RegionDomain.deref g ~typ:(pointee (Cilfacade.typeOf p)) (names g d p)
+  and deref l d p = RegionDomain.deref l ~typ:(pointee (Cilfacade.typeOf p)) (names l d p)
 
   (* The names of the memory an access through address expression [e] touches. *)
-  let access_names g d e = match e with
-    | AddrOf lv | StartOf lv -> addr_names g d lv
-    | _ when isPointerType (Cilfacade.typeOf e) -> deref g d e
+  let access_names l d e = match e with
+    | AddrOf lv | StartOf lv -> addr_names l d lv
+    | _ when isPointerType (Cilfacade.typeOf e) -> deref l d e
     | _ -> Names.empty ()
 
   (* transfer *)
 
+  (* What the analysis reads from the global unknowns of [man]. *)
+  let lookup man = {
+    find = (fun v -> G.part (man.global (V.owner v)));
+    havoc = (fun () -> G.flag (man.global V.havoc));
+  }
+
+  let set_havoc man = man.sideg V.havoc (G.of_flag true)
+
   let link man d s =
-    let (contrib, d) = RegionDomain.link (man.global ()) d s in
-    if not (G.is_bot contrib) then man.sideg () contrib;
+    let (c, d) = RegionDomain.link d s in
+    Option.iter (fun c -> let p = G.of_part (Part.add c (Part.empty ())) in List.iter (fun v -> man.sideg (V.owner v) p) (owners c)) c;
     d
 
   (** Store a value with names [n] into [lv]; [index] maintains the symbolic indices when [lv] is a tracked
@@ -170,15 +186,15 @@ struct
       else link man d (with_unknown n) (* a named integer in a field or element: not remembered there *)
     | _ when Names.is_empty n -> d
     | _ when ptr_or_agg (Cilfacade.typeOfLval lv) ->
-      let g = man.global () in
-      let cell = addr_names g d lv in
-      if is_top g cell then man.sideg () (G.set_havoc ());
+      let l = lookup man in
+      let cell = addr_names l d lv in
+      if is_top l cell then set_havoc man;
       link man d (Names.join cell n)
     | _ -> link man d (with_unknown n)
 
   let assign man (lv: lval) (rval: exp): D.t =
     let d = man.local in
-    store man d lv (names (man.global ()) d rval) ~index:(`Assign rval)
+    store man d lv (names (lookup man) d rval) ~index:(`Assign rval)
 
   let branch man (exp: exp) (tv: bool): D.t = man.local
   let body man (f: fundec): D.t = man.local
@@ -192,17 +208,16 @@ struct
     | [], [] -> d
 
   let enter man (lval: lval option) (f: fundec) (args: exp list): (D.t * D.t) list =
-    let g = man.global () in
+    let l = lookup man in
     let locals = f.sformals @ f.slocals in
-    let actuals = List.map (fun e -> Names.cut_vars locals (names g man.local e)) args in
+    let actuals = List.map (fun e -> Names.cut_vars locals (names l man.local e)) args in
     [man.local, bind_formals man (D.entry ()) f.sformals actuals]
 
   let return man (exp: exp option) (f: fundec): D.t =
-    let g = man.global () in
-    let r = match exp with Some e -> names g man.local e | None -> Names.empty () in
+    let r = match exp with Some e -> names (lookup man) man.local e | None -> Names.empty () in
     let d = D.set_ret r man.local in
     let d =
-      if G.is_thread f.svar g then link man d (Names.join r (Names.of_name (Name.of_var (Dummy.threadret ()))))
+      if G.flag (man.global (V.thread f.svar)) then link man d (Names.join r (Names.of_name (Name.of_var (Dummy.threadret ()))))
       else d
     in
     let locals = f.sformals @ f.slocals in
@@ -348,27 +363,27 @@ struct
 
   (** Library calls other than allocation, by the function's specification. *)
   let library_call man d (lval: lval option) (f: varinfo) (desc: LibraryDesc.t) (args: exp list): D.t =
-    let g = man.global () in
+    let l = lookup man in
     let specified = LibraryFunctions.is_specified f in
     let special = desc.special args in
     (* Base (special_unknown_invalidate in base.ml) invalidates all globals exactly for functions with
        the InvalidateGlobals attribute, which unknown functions get from sem.unknown_function.invalidate.globals. *)
-    if List.mem LibraryDesc.InvalidateGlobals desc.attrs then man.sideg () (G.set_havoc ());
+    if List.mem LibraryDesc.InvalidateGlobals desc.attrs then set_havoc man;
     let arg i = List.nth_opt args i in
-    let names_of = function Some e -> names g d e | None -> Names.empty () in
-    let union = List.fold_left (fun acc e -> Names.join acc (names g d e)) (Names.empty ()) in
+    let names_of = function Some e -> names l d e | None -> Names.empty () in
+    let union = List.fold_left (fun acc e -> Names.join acc (names l d e)) (Names.empty ()) in
     let pointer_args = List.filter (fun e -> isPointerType (Cilfacade.typeOf e)) args in
     (* what escapes to code that is not analysed *)
     let escaping =
       if not specified then union args
       else
         let kept = match special, keeps_arg f.vname with
-          | Globalize e, _ -> names g d e
+          | Globalize e, _ -> names l d e
           | _, Some i -> names_of (arg i)
           | _, None -> Names.empty ()
         in
         (* the memory a buffer argument reaches; an aggregate passed by value: the pointers it holds *)
-        let buffer e = if isPointerType (Cilfacade.typeOf e) then access_names g d e else names g d e in
+        let buffer e = if isPointerType (Cilfacade.typeOf e) then access_names l d e else names l d e in
         let buffers l = List.fold_left (fun acc e -> Names.join acc (buffer e)) (Names.empty ()) l in
         let accessed = match special with
           | Unknown when Option.is_some (stores_through f.vname) -> buffers (written_with_pointers f desc args)
@@ -386,7 +401,7 @@ struct
     let d = match writes_arg_through f.vname, special with
       | Some is, Unknown when specified ->
         let through = List.filter_map arg is in
-        let target = List.fold_left (fun acc e -> Names.join acc (access_names g d e)) (Names.empty ()) through in
+        let target = List.fold_left (fun acc e -> Names.join acc (access_names l d e)) (Names.empty ()) through in
         if Names.is_empty target then d
         else link man d (Names.join target (union (List.filter (fun e -> not (List.memq e through)) pointer_args)))
       | _ -> d
@@ -397,9 +412,9 @@ struct
         (match arg t with
          | Some target ->
            let target = (Mem (strip_ptr_casts target), NoOffset) in
-           let through e = lval_names g d (Mem (strip_ptr_casts e), NoOffset) in
+           let through e = lval_names l d (Mem (strip_ptr_casts e), NoOffset) in
            let value = match v with `Val i -> names_of (arg i) | `Ptr i -> Option.fold ~none:(Names.empty ()) ~some:through (arg i) in
-           let old = lval_names g d target in
+           let old = lval_names l d target in
            let d = store man d target value ~index:`Kill in
            let d = match Option.bind back arg with Some e -> store man d (Mem (strip_ptr_casts e), NoOffset) old ~index:`Kill | None -> d in
            (d, if returns_old then Some old else None)
@@ -409,10 +424,10 @@ struct
     let threadret = Names.of_name (Name.of_var (Dummy.threadret ())) in
     let d = match special with
       | Memcpy { dest; src; _ } ->
-        link man d (Names.map_names Name.to_var (Names.join (names g d dest) (names g d src)))
+        link man d (Names.map_names Name.to_var (Names.join (names l d dest) (names l d src)))
       | ThreadJoin { ret_var; _ } when not (isZero (Cil.constFold true ret_var)) ->
-        link man d (Names.join (deref g d ret_var) threadret)
-      | ThreadExit { ret_val } -> link man d (Names.join (names g d ret_val) threadret)
+        link man d (Names.join (deref l d ret_var) threadret)
+      | ThreadExit { ret_val } -> link man d (Names.join (names l d ret_val) threadret)
       | _ -> d
     in
     match lval with
@@ -423,19 +438,17 @@ struct
        | Var x, _ when tracked x -> store man d lv (Names.fresh ()) ~index:`Kill
        | _ -> d)
     | Some lv ->
-      (* read again: the links above may have grown the partition, through which [`Deref] results are read *)
-      let g = man.global () in
       let source = function
         | `Arg i -> names_of (arg i)
         | `Past i -> Names.map_names Name.to_var (names_of (arg i))
-        | `Deref i -> (match arg i with Some e -> lval_names g d (Mem e, NoOffset) | None -> Names.empty ())
-        | `Or_new i -> (match arg i with Some e when not (isZero (Cil.constFold true e)) -> names g d e | _ -> unknown_set ())
+        | `Deref i -> (match arg i with Some e -> lval_names l d (Mem e, NoOffset) | None -> Names.empty ())
+        | `Or_new i -> (match arg i with Some e when not (isZero (Cil.constFold true e)) -> names l d e | _ -> unknown_set ())
       in
       let returned = match special with
-        | Memcpy { dest; _ } when advances_dest f.vname -> Some (Names.map_names Name.to_var (names g d dest))
-        | Memcpy { dest; _ } | Memset { dest; _ } | Strcpy { dest; _ } | Strcat { dest; _ } -> Some (names g d dest)
-        | Strstr { haystack; _ } -> Some (names g d haystack)
-        | Identity e -> Some (names g d e)
+        | Memcpy { dest; _ } when advances_dest f.vname -> Some (Names.map_names Name.to_var (names l d dest))
+        | Memcpy { dest; _ } | Memset { dest; _ } | Strcpy { dest; _ } | Strcat { dest; _ } -> Some (names l d dest)
+        | Strstr { haystack; _ } -> Some (names l d haystack)
+        | Identity e -> Some (names l d e)
         | _ when Option.is_some old -> old
         | _ when specified ->
           Option.map (List.fold_left (fun acc s -> Names.join acc (source s)) (Names.empty ())) (returns_arg f.vname)
@@ -453,7 +466,7 @@ struct
   let special man (lval: lval option) (f: varinfo) (args: exp list): D.t =
     (* an address held in an integer, passed to any library function, leaves the analysed code *)
     let scalars = List.fold_left (fun acc e ->
-        if ptr_or_agg (Cilfacade.typeOf e) then acc else Names.join acc (names (man.global ()) man.local e)
+        if ptr_or_agg (Cilfacade.typeOf e) then acc else Names.join acc (names (lookup man) man.local e)
       ) (Names.empty ()) args
     in
     let d = if Names.is_empty scalars then man.local else link man man.local (with_unknown scalars) in
@@ -462,7 +475,7 @@ struct
     | (Malloc _ | Calloc _ | Alloca _), Some ((Var x, _) as lv) when tracked x -> store man d lv (Names.fresh ()) ~index:`Kill
     | (Malloc _ | Calloc _ | Alloca _), _ -> d
     | Realloc { ptr; _ }, Some lv ->
-      let n = names (man.global ()) d ptr in
+      let n = names (lookup man) d ptr in
       let n = match lv with Var x, _ when tracked x -> Names.join n (Names.fresh ()) | _ -> n in
       store man d lv n ~index:`Kill
     | Realloc _, None -> d
@@ -472,8 +485,7 @@ struct
   let asm man =
     match man.edge with
     | MyCFG.ASM (_, outs, ins) ->
-      let g = man.global () in
-      let n = List.fold_left (fun acc (_, _, e) -> Names.join acc (names g man.local e)) (Names.empty ()) ins in
+      let n = List.fold_left (fun acc (_, _, e) -> Names.join acc (names (lookup man) man.local e)) (Names.empty ()) ins in
       let d = if Names.is_empty n then man.local else link man man.local (with_unknown n) in
       List.fold_left (fun d (_, _, lv) -> store man d lv (unknown_set ()) ~index:`Kill) d outs
     | _ -> man.local
@@ -491,15 +503,15 @@ struct
     | exception Not_found -> [D.entry ()]
 
   let threadspawn man ~multiple lval (f: varinfo) args fman =
-    man.sideg () (G.thread f);
-    let g = man.global () in
-    let a = List.fold_left (fun acc e -> Names.join acc (names g man.local e)) (Names.empty ()) args in
+    man.sideg (V.thread f) (G.of_flag true);
+    let l = lookup man in
+    let a = List.fold_left (fun acc e -> Names.join acc (names l man.local e)) (Names.empty ()) args in
     match Cilfacade.find_varinfo_fundec f with
     | _ -> link man man.local (Names.join a (Names.of_name (Name.of_var (Dummy.arg f))))
     | exception Not_found ->
       (* a thread running code that is not analysed: as a call without definition (Base.threadenter
          invalidates through special_unknown_invalidate) *)
-      if List.mem LibraryDesc.InvalidateGlobals (LibraryFunctions.find ~nowarn:true f).attrs then man.sideg () (G.set_havoc ());
+      if List.mem LibraryDesc.InvalidateGlobals (LibraryFunctions.find ~nowarn:true f).attrs then set_havoc man;
       link man man.local (with_unknown a)
 
   (* answers *)
@@ -507,15 +519,15 @@ struct
   let query man (type a) (q: a Queries.t): a Queries.result =
     match q with
     | Queries.Regions e ->
-      let g = man.global () in
-      List.fold_left (fun ls n -> Queries.LS.add n ls) (Queries.LS.empty ()) (regions g (access_names g man.local e))
+      let l = lookup man in
+      List.fold_left (fun ls n -> Queries.LS.add n ls) (Queries.LS.empty ()) (regions l (access_names l man.local e))
     | _ -> Queries.Result.top q
 
   let access man (a: Queries.access): A.t =
     match a with
     | Memory { exp; var_opt = Some v; _ } when man.ask (Queries.IsAllocVar v) ->
-      let g = man.global () in
-      classify g (access_names g man.local exp)
+      let l = lookup man in
+      classify l (access_names l man.local exp)
     | _ -> A.NoOpinion
 end
 

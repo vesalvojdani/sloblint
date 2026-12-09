@@ -3,7 +3,10 @@
     and the flow-sensitive state of tracked variables.
 
     Owner variables are globals, address-taken locals and the dummies below;
-    every other local is tracked. *)
+    every other local is tracked. The partition is stored per owner variable:
+    the global unknown of [v] holds the classes that have a name of [v] ({!G});
+    [#unknown] has no unknown and connects nothing. The [havoc] flag and the
+    flag of each thread function are unknowns of their own. *)
 
 open GoblintCil
 
@@ -254,75 +257,62 @@ struct
   let leq p1 p2 = for_all (fun c1 -> exists (Names.leq c1) p2) p1
 end
 
-(** The flow-insensitive global: partition, [havoc] flag, functions started as threads. *)
+(** Value of a global unknown: [Part] for the unknown of an owner variable, [MayBool] for the [havoc]
+    flag and for the flag saying whether a function is started as a thread. *)
 module G =
 struct
-  module Funs = SetDomain.Make (CilType.Varinfo)
-  include Lattice.Prod3 (Part) (BoolDomain.MayBool) (Funs)
+  include Lattice.Lift2Conf (struct include Printable.DefaultConf let expand1 = false let expand2 = false end) (Part) (BoolDomain.MayBool)
   let name () = "region global"
-  let part ((p, _, _): t) = p
-  let havoc ((_, h, _): t) = h
-  let threads ((_, _, f): t) = f
 
-  (** Contribution holding one class. *)
-  let of_class c: t = (Part.add c (Part.empty ()), false, Funs.empty ())
+  let part: t -> Part.t = function
+    | `Bot -> Part.empty ()
+    | `Lifted1 p -> p
+    | _ -> failwith "RegionDomain.G.part"
 
-  (** Contribution setting [havoc]. *)
-  let set_havoc (): t = (Part.empty (), true, Funs.empty ())
+  let flag: t -> bool = function
+    | `Bot -> false
+    | `Lifted2 b -> b
+    | _ -> failwith "RegionDomain.G.flag"
 
-  (** Contribution recording [f] as a thread function. *)
-  let thread f: t = (Part.empty (), false, Funs.singleton f)
-
-  (** Is [f] started as a thread? *)
-  let is_thread f g = Funs.mem f (threads g)
-
-  module VH = Hashtbl.Make (V)
-  module NH = Hashtbl.Make (Names)
-
-  (* The classes of a partition indexed by the variables of their names, each list in the order of
-     [Part.fold]; a name overlaps only classes with a name of the same variable. *)
-  let index p =
-    let idx = VH.create 64 in
-    Part.fold (fun c () ->
-        let vars = Names.fold (fun e acc -> match e with `Left (v, _) when not (List.exists (V.equal v) acc) -> v :: acc | _ -> acc) c [] in
-        List.iter (fun v -> VH.replace idx v (c :: Option.value ~default:[] (VH.find_opt idx v))) vars
-      ) p ();
-    VH.filter_map_inplace (fun _ cs -> Some (List.rev cs)) idx;
-    idx
-
-  let closure_step idx s =
-    Names.fold (fun e acc ->
-        let acc = Names.add e acc in
-        match e with
-        | `Right () -> acc
-        | `Left (v, _) ->
-          List.fold_left (fun acc c -> if Names.exists (Elt.overlap e) c then Names.join c acc else acc) acc
-            (Option.value ~default:[] (VH.find_opt idx v))
-      ) s (Names.empty ())
-
-  (* Cache for the last partition seen: its index and the closures computed against it. The closure
-     depends only on the partition, which changes rarely compared with how often it is read. *)
-  let cache: (Part.t * Names.t list VH.t * Names.t NH.t) option ref = ref None
-
-  let cached p =
-    match !cache with
-    | Some (p', idx, memo) when p' == p || Part.equal p' p -> (idx, memo)
-    | _ ->
-      let idx = index p and memo = NH.create 256 in
-      cache := Some (p, idx, memo);
-      (idx, memo)
-
-  (** Each name of [s] joined with all classes it overlaps, to a fixpoint; [•] and names overlapping no class kept. *)
-  let closure (g: t) s =
-    let (idx, memo) = cached (part g) in
-    match NH.find_opt memo s with
-    | Some c -> c
-    | None ->
-      let rec fix s = let s' = closure_step idx s in if Names.equal s s' then s else fix s' in
-      let c = fix s in
-      NH.replace memo s c;
-      c
+  let of_part p: t = `Lifted1 p
+  let of_flag b: t = `Lifted2 b
 end
+
+(** What the analysis reads from the global unknowns: [find v], the classes that have a name of owner
+    [v]; [havoc ()], the [havoc] flag. Each call reads the unknown, so the solver records the dependency. *)
+type lookup = {
+  find: varinfo -> Part.t;
+  havoc: unit -> bool;
+}
+
+let is_unknown v = V.equal v (Dummy.unknown ())
+
+(** The owner variables of the names of class [c] other than [#unknown], each once: the unknowns [c] is
+    contributed to. *)
+let owners (c: Names.t): varinfo list =
+  Names.fold (fun e acc -> match e with
+      | `Left (v, _) when not (is_unknown v) && not (List.exists (V.equal v) acc) -> v :: acc
+      | _ -> acc) c []
+
+(** [closure find s]: to a fixpoint, each name [(v, π)] of [s] with [v] not [#unknown] joined with the
+    classes of [find v] that overlap it; [•] and names overlapping no class kept. [#unknown] is never
+    looked up: a closure holding it is top whatever else it holds. Classes of different variables may be
+    at different stages of merging; the fixpoint over all names reached gives the closure in their join. *)
+let closure (find: varinfo -> Part.t) (s: Names.t): Names.t =
+  let seen = ref [] in
+  let find v = match List.assoc_opt v !seen with
+    | Some p -> p
+    | None -> let p = find v in seen := (v, p) :: !seen; p
+  in
+  let step s =
+    Names.fold (fun e acc -> match e with
+        | `Left (v, _) when not (is_unknown v) ->
+          Part.fold (fun c acc -> if Names.exists (Elt.overlap e) c then Names.join c acc else acc) (find v) acc
+        | _ -> acc
+      ) s s
+  in
+  let rec fix s = let s' = step s in if Names.equal s s' then s else fix s' in
+  fix s
 
 (** The local state: tracked variables to name sets, [ret], [fresh_in]. It is also the context. *)
 module D =
@@ -364,25 +354,25 @@ struct
   let promote o = map_sets (Names.promote o)
 end
 
-(** [link g d s]: connect the regions of [s] (Transfer section). Returns the global contribution and the
-    new local state: with [S' = closure s], [•] is promoted to the other names [O] of [S'] in [d], and [O],
-    cut before the first index, is added as one class unless [O] is empty or one symbolic name. *)
-let link (g: G.t) (d: D.t) (s: Names.t): G.t * D.t =
-  let s' = G.closure g s in
-  let o = Names.remove_bullet s' in
-  if Names.is_empty o then (G.bot (), d) else
-    let d = if Names.has_bullet s' then D.promote o d else d in
-    if Names.is_one_symbolic o then (G.bot (), d)
-    else (G.of_class (Names.map_names Name.cut_first_index o), d)
+(** [link d s]: connect the regions of [s] (Transfer section). With [s⁻] = [s] without [•]: nothing if
+    [s⁻] is empty; otherwise [•] is promoted to [s⁻] in [d], and the class [s⁻] cut before the first index
+    is returned, to be contributed to the unknown of each of its {!owners}, unless [s⁻] is one symbolic
+    name. [s⁻] and its closure have the same closure, and every consumer closes a set before using it. *)
+let link (d: D.t) (s: Names.t): Names.t option * D.t =
+  let o = Names.remove_bullet s in
+  if Names.is_empty o then (None, d) else
+    let d = if Names.has_bullet s then D.promote o d else d in
+    if Names.is_one_symbolic o then (None, d)
+    else (Some (Names.map_names Name.cut_first_index o), d)
 
-(** [deref g ~typ s]: names of the memory reached through a pointer of type [typ *] with names [s]:
+(** [deref l ~typ s]: names of the memory reached through a pointer of type [typ *] with names [s]:
     {!Name.deref} applied to the closure of [s], because a pointer loaded from memory has only the
     cell's name and the root it points into is known only through the partition. The result is the cut
     [s] together with the cut of those names of the closure that the cut changes; its closure is that of
     the cut closure, and it stays small (it is also stored in the context). *)
-let deref (g: G.t) ~(typ: typ) (s: Names.t): Names.t =
+let deref (l: lookup) ~(typ: typ) (s: Names.t): Names.t =
   let cut = Names.map_names (Name.deref ~typ) in
-  let changed = Names.filter (function `Left n -> not (Name.equal (Name.deref ~typ n) n) | `Right () -> false) (G.closure g s) in
+  let changed = Names.filter (function `Left n -> not (Name.equal (Name.deref ~typ n) n) | `Right () -> false) (closure l.find s) in
   Names.join (cut s) (cut changed)
 
 (** Combine: if the callee's [fresh_in] is not [{•}], [•] in every caller set becomes the callee's [fresh_in]. *)
@@ -392,15 +382,17 @@ let promote_from_callee ~(callee_fresh_in: Names.t) (d: D.t): D.t =
 let private_closed c =
   Names.for_all (function `Left (v, _) -> not v.vglob | `Right () -> true) c
 
-let top_closed g c =
+(* [havoc] is read only when the answer depends on it. *)
+let top_closed l c =
   Names.mem (`Left (Name.of_var (Dummy.unknown ()))) c ||
-  (G.havoc g && not (Names.is_fresh c) && not (private_closed c))
+  (not (Names.is_fresh c) && not (private_closed c) && l.havoc ())
 
-(** Every name in the closure of [s] has a local variable. *)
-let is_private g s = private_closed (G.closure g s)
+(** Every name in the closure of [s] has a local variable; false without lookup if [s] has a name of a
+    global (the dummies are global). *)
+let is_private l s = private_closed s && private_closed (closure l.find s)
 
 (** The closure of [s] contains [#unknown], or [havoc] is set and the closure is neither [{•}] nor private. *)
-let is_top g s = top_closed g (G.closure g s)
+let is_top l s = top_closed l (closure l.find s)
 
 (** Answer of region for one access. *)
 module Answer =
@@ -425,15 +417,15 @@ end
 
 (** Classify an access through an address with names [s]: empty -> no opinion; closure [{•}] or private ->
     fresh; top -> no opinion; else known, the closure without [•] and with indices dropped. *)
-let classify (g: G.t) (s: Names.t): Answer.t =
-  let c = G.closure g s in
+let classify (l: lookup) (s: Names.t): Answer.t =
+  let c = closure l.find s in
   if Names.is_empty c then NoOpinion
   else if Names.is_fresh c || private_closed c then Fresh
-  else if top_closed g c then NoOpinion
+  else if top_closed l c then NoOpinion
   else Known (Names.map_names Name.drop_indices (Names.remove_bullet c))
 
 (** Names for [Queries.Regions]: the closed names with their indices, or [] if empty, fresh, private or top. *)
-let regions (g: G.t) (s: Names.t): Name.t list =
-  match classify g s with
-  | Known _ -> Names.names (Names.remove_bullet (G.closure g s))
+let regions (l: lookup) (s: Names.t): Name.t list =
+  match classify l s with
+  | Known _ -> Names.names (Names.remove_bullet (closure l.find s))
   | _ -> []
