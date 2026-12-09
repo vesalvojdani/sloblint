@@ -144,7 +144,8 @@ struct
 
   (** The name reached through a pointer of type [typ *]: the longest prefix whose sub-object has type
       [typ] (up to attributes and typedefs); if none, the variable for a character or void [typ], else the
-      name itself (assumption W). A name without a path, and a dummy, stay. *)
+      name itself (a [typ *] points into a variable only at a sub-object of type [typ]). A name without a
+      path, and a dummy, stay. *)
   let deref ~(typ: typ) ((v, p) as n: t): t =
     match p with
     | `NoOffset -> n
@@ -365,15 +366,19 @@ let link (d: D.t) (s: Names.t): Names.t option * D.t =
     if Names.is_one_symbolic o then (None, d)
     else (Some (Names.map_names Name.cut_first_index o), d)
 
+(** [cut_closed l cut s]: the names a pointer with names [s] may point into after [cut] moves it within
+    its target: [cut] applied to [s] and to those names of the closure of [s] that [cut] changes, because
+    a pointer loaded from memory has only the cell's name and the variable it points into is known only
+    through the partition. The closure of the result is that of [cut] applied to the closure of [s], and
+    the result stays small (it is also stored in the context). *)
+let cut_closed (l: lookup) (cut: Name.t -> Name.t) (s: Names.t): Names.t =
+  if not (Names.exists (function `Left _ -> true | `Right () -> false) s) then s else
+    let changed = Names.filter (function `Left n -> not (Name.equal (cut n) n) | `Right () -> false) (closure l.find s) in
+    Names.join (Names.map_names cut s) (Names.map_names cut changed)
+
 (** [deref l ~typ s]: names of the memory reached through a pointer of type [typ *] with names [s]:
-    {!Name.deref} applied to the closure of [s], because a pointer loaded from memory has only the
-    cell's name and the root it points into is known only through the partition. The result is the cut
-    [s] together with the cut of those names of the closure that the cut changes; its closure is that of
-    the cut closure, and it stays small (it is also stored in the context). *)
-let deref (l: lookup) ~(typ: typ) (s: Names.t): Names.t =
-  let cut = Names.map_names (Name.deref ~typ) in
-  let changed = Names.filter (function `Left n -> not (Name.equal (Name.deref ~typ n) n) | `Right () -> false) (closure l.find s) in
-  Names.join (cut s) (cut changed)
+    {!Name.deref} applied through {!cut_closed}. *)
+let deref (l: lookup) ~(typ: typ) (s: Names.t): Names.t = cut_closed l (Name.deref ~typ) s
 
 (** Combine: if the callee's [fresh_in] is not [{•}], [•] in every caller set becomes the callee's [fresh_in]. *)
 let promote_from_callee ~(callee_fresh_in: Names.t) (d: D.t): D.t =

@@ -225,7 +225,7 @@ let test_deref _ =
   eq_name (Name.of_var gw) (Name.deref ~typ:dev_t (Name.of_var gw));
   let ci = c_slot (Lval (var i)) in
   eq_name ci (Name.deref ~typ:list_head_t ci);
-  (* no prefix of the type: kept under assumption W *)
+  (* no prefix of the type: kept, a [T *] points into a variable only at a sub-object of type [T] *)
   eq_name ci (Name.deref ~typ:s_t ci);
   eq_name (unknown ()) (Name.deref ~typ:s_t (unknown ()))
 
@@ -239,6 +239,25 @@ let test_deref_closure _ =
   (* at the member's own type nothing is cut *)
   eq_names (ns [Name.of_var gw]) (deref gc ~typ:list_head_t (ns [Name.of_var gw]));
   eq_names (ns [Name.of_var gw]) (deref (lk (Part.empty ())) ~typ:dev_t (ns [Name.of_var gw]))
+
+let test_cut_closed _ =
+  (* g.f = &d.w links {g.f, d.w}; a pointer loaded from g.f has the name g.f, and arithmetic cut to the
+     variable reaches all of d *)
+  let gf = (g, `Field (fld w_ci "f", `NoOffset)) in
+  let d_w = (d_var, `Field (fld dev_ci "w", `NoOffset)) in
+  let gc = lk (Part.singleton (ns [gf; d_w])) in
+  let r = cut_closed gc Name.to_var (ns [gf]) in
+  eq_names (ns [Name.of_var g; Name.of_var d_var]) r;
+  assert_bool "overlaps d.buf" (Names.overlaps (closure gc.find r) (ns [(d_var, `Field (fld dev_ci "buf", `NoOffset))]));
+  (* sets with equal closures give results with equal closures *)
+  let s2 = ns [gf; d_w] in
+  eq_names (closure gc.find (ns [gf])) (closure gc.find s2);
+  eq_names (closure gc.find r) (closure gc.find (cut_closed gc Name.to_var s2));
+  (* [•] is kept; a set without names is returned as it is *)
+  eq_names (nsb [Name.of_var g; Name.of_var d_var]) (cut_closed gc Name.to_var (nsb [gf]));
+  eq_names (Names.fresh ()) (cut_closed gc Name.to_var (Names.fresh ()));
+  (* a cut that changes nothing *)
+  eq_names (ns [gf]) (cut_closed gc Fun.id (ns [gf]))
 
 let test_contains _ =
   assert_bool "field" (Name.var_contains_type ~typ:list_head_t (Name.of_var d_var));
@@ -271,6 +290,7 @@ let tests =
     "index" >:: test_index;
     "deref" >:: test_deref;
     "deref_closure" >:: test_deref_closure;
+    "cut_closed" >:: test_cut_closed;
     "contains" >:: test_contains;
     "dummy" >:: test_dummy;
   ]

@@ -104,11 +104,12 @@ struct
     | AddrOf lv | StartOf lv -> addr_names l d lv
     | CastE (_, t, e') when isPointerType t && Cilfacade.isStructOrUnionType (pointee t) && Option.is_some (const_byte_arith e') ->
       (* container_of: an owner name with a path is cut to its variable if the variable has a sub-object
-         of the target type anywhere, and kept under assumption W otherwise; byte arithmetic cast to any
-         other pointer type is cut to the variable below *)
+         of the target type anywhere, and kept otherwise (a pointer to a struct type points into a variable
+         only at a sub-object of that type); byte arithmetic cast to any other pointer type is cut to the
+         variable below *)
       let typ = pointee t in
       let cut ((_, p) as n) = match p with `NoOffset -> n | _ when Name.var_contains_type ~typ n -> Name.to_var n | _ -> n in
-      Names.map_names cut (names l d (Option.get (const_byte_arith e')))
+      cut_closed l cut (names l d (Option.get (const_byte_arith e')))
     | CastE (_, t, e') ->
       let from_int = not (ptr_or_agg (Cilfacade.typeOf e')) in
       if isPointerType t && from_int then
@@ -118,16 +119,16 @@ struct
           if Names.is_empty n || reads_memory e' then with_unknown n else n
       else names l d e'
     | UnOp (LNot, _, _) -> Names.empty ()
-    | UnOp ((Neg | BNot), e', _) -> Names.map_names Name.to_var (names l d e')
+    | UnOp ((Neg | BNot), e', _) -> cut_closed l Name.to_var (names l d e')
     | Real e' | Imag e' -> names l d e'
     | BinOp ((Lt | Gt | Le | Ge | Eq | Ne | LAnd | LOr | MinusPP), _, _, _) -> Names.empty ()
     | BinOp ((PlusPI | IndexPI | MinusPI), p, i, _) ->
       let n = names l d p in
-      if is_byte_type (pointee (Cilfacade.typeOf p)) then Names.map_names Name.to_var n
-      else Names.map_names (fun n -> if Name.is_symbolic n then Name.cut_last_index n else Name.to_var n) n
+      if is_byte_type (pointee (Cilfacade.typeOf p)) then cut_closed l Name.to_var n
+      else cut_closed l (fun n -> if Name.is_symbolic n then Name.cut_last_index n else Name.to_var n) n
     | BinOp (_, a, b, _) ->
       (* integer arithmetic and bit operations: an address moved as an integer may land anywhere in its variable *)
-      Names.map_names Name.to_var (Names.join (names l d a) (names l d b))
+      cut_closed l Name.to_var (Names.join (names l d a) (names l d b))
     | Question (_, a, b, _) -> Names.join (names l d a) (names l d b)
     | Const _ | SizeOf _ | SizeOfE _ | SizeOfStr _ | AlignOf _ | AlignOfE _ | AddrOfLabel _ -> Names.empty ()
 
@@ -424,7 +425,7 @@ struct
     let threadret = Names.of_name (Name.of_var (Dummy.threadret ())) in
     let d = match special with
       | Memcpy { dest; src; _ } ->
-        link man d (Names.map_names Name.to_var (Names.join (names l d dest) (names l d src)))
+        link man d (cut_closed l Name.to_var (Names.join (names l d dest) (names l d src)))
       | ThreadJoin { ret_var; _ } when not (isZero (Cil.constFold true ret_var)) ->
         link man d (Names.join (deref l d ret_var) threadret)
       | ThreadExit { ret_val } -> link man d (Names.join (names l d ret_val) threadret)
@@ -440,12 +441,12 @@ struct
     | Some lv ->
       let source = function
         | `Arg i -> names_of (arg i)
-        | `Past i -> Names.map_names Name.to_var (names_of (arg i))
+        | `Past i -> cut_closed l Name.to_var (names_of (arg i))
         | `Deref i -> (match arg i with Some e -> lval_names l d (Mem e, NoOffset) | None -> Names.empty ())
         | `Or_new i -> (match arg i with Some e when not (isZero (Cil.constFold true e)) -> names l d e | _ -> unknown_set ())
       in
       let returned = match special with
-        | Memcpy { dest; _ } when advances_dest f.vname -> Some (Names.map_names Name.to_var (names l d dest))
+        | Memcpy { dest; _ } when advances_dest f.vname -> Some (cut_closed l Name.to_var (names l d dest))
         | Memcpy { dest; _ } | Memset { dest; _ } | Strcpy { dest; _ } | Strcat { dest; _ } -> Some (names l d dest)
         | Strstr { haystack; _ } -> Some (names l d haystack)
         | Identity e -> Some (names l d e)
