@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] "'region'"
+// PARAM: --set ana.activated[+] "'region'" --set exp.region-offsets true
 // memset of the whole struct through gp races with the thread's write of the field gp->x.
 #include <pthread.h>
 #include <stdlib.h>

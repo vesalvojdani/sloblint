@@ -1,4 +1,4 @@
-// PARAM: --enable ana.race.direct-arithmetic --set ana.activated[+] "'var_eq'" --set ana.activated[+] "'symb_locks'" --set ana.activated[+] "'region'" --set ana.ctx_insens "['base','threadid','threadflag','region','var_eq']"
+// PARAM: --enable ana.race.direct-arithmetic --set ana.activated[+] "'var_eq'" --set ana.activated[+] "'symb_locks'" --set ana.activated[+] "'region'" --enable exp.region-offsets --set ana.ctx_insens "['base','threadid','threadflag','region','var_eq']"
 // Each thread increments cache[i].refs under cache[i].refs_mutex, with region context-insensitive;
 // main's increment of cache[5].refs under the lock of cache[4] races.
 #include <pthread.h>

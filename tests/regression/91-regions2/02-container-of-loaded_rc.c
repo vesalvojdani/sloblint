@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] region
+// PARAM: --set ana.activated[+] region --set exp.region-offsets true
 // gw points to a member of d; the thread loads gw from memory, recovers d with container_of
 // and writes through d.buf, which main also writes.
 #include <pthread.h>

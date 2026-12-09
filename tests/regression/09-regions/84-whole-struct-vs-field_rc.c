@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] "'region'"
+// PARAM: --set ana.activated[+] "'region'" --enable exp.region-offsets
 // One thread assigns a whole struct, the other increments one of its fields, unlocked.
 #include <pthread.h>
 struct P { int first; int second; };

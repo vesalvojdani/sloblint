@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] "'region'"
+// PARAM: --set ana.activated[+] "'region'" --enable exp.region-offsets
 /* Reduction of imx-bbm-key-injected: a work handler recovers its object with
  * container_of from a pointer to an embedded member, as
  * scmi_imx_bbm_pwrkey_check_for_events does; another thread reaches the same

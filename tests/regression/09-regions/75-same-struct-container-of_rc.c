@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] "'region'"
+// PARAM: --set ana.activated[+] "'region'" --enable exp.region-offsets
 // The handler recovers its object with container_of from a pointer to an embedded member of
 // the same struct and writes keystate; another thread writes obj.keystate through a stored
 // pointer. Both writes are unlocked.

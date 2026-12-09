@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] region --enable ana.sv-comp.functions
+// PARAM: --set ana.activated[+] region --enable exp.region-offsets --enable ana.sv-comp.functions
 // NOCRASH
 // p points to one of two array elements; the region of &p->cell is derived
 // from the join of their regions.

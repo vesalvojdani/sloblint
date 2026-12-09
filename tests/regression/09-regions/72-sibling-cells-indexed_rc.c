@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] "'var_eq'"  --set ana.activated[+] "'symb_locks'"  --set ana.activated[+] "'region'"
+// PARAM: --set ana.activated[+] "'var_eq'"  --set ana.activated[+] "'symb_locks'"  --set ana.activated[+] "'region'"  --set exp.region-offsets true
 // The thread t1 reaches a node from c.slot[j].next under c.m[j], t2 the same node from
 // c.slot[j].prev without a lock: the accesses race.
 #include <pthread.h>

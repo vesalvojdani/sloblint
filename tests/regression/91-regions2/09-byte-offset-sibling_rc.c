@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] region
+// PARAM: --set ana.activated[+] region --set exp.region-offsets true
 // The thread reaches the member g.y from &g.x by a constant byte offset and writes through
 // the pointer stored there, which main also writes through.
 #include <pthread.h>

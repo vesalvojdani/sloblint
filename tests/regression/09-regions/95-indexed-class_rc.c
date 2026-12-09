@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] "'var_eq'"  --set ana.activated[+] "'symb_locks'"  --set ana.activated[+] "'region'"
+// PARAM: --set ana.activated[+] "'var_eq'"  --set ana.activated[+] "'symb_locks'"  --set ana.activated[+] "'region'"  --set exp.region-offsets true
 // shared = c.slot[i] is read after i changes and the lock c.m[i] is taken for the new i; the
 // access to the node of bucket 0 under the lock of bucket 1 races with the other thread.
 #include <pthread.h>

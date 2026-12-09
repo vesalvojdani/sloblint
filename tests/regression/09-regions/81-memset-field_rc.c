@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] "'region'"
+// PARAM: --set ana.activated[+] "'region'" --enable exp.region-offsets
 // One thread memsets the whole struct starting at its first field, the other writes the second field, unlocked.
 #include <pthread.h>
 #include <string.h>

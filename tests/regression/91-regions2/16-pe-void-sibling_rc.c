@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] region --set ana.activated[+] var_eq --set ana.activated[+] symb_locks
+// PARAM: --set ana.activated[+] region --set ana.activated[+] var_eq --set ana.activated[+] symb_locks --set exp.region-offsets true
 // main locks m[i] and reaches bucket i+1 of arr by constant byte arithmetic on &arr[i]
 // whose result is cast to void *; the thread writes bucket 1 under m[1].
 #include <pthread.h>

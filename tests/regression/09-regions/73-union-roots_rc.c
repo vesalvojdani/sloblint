@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] "'region'"
+// PARAM: --set ana.activated[+] "'region'" --set exp.region-offsets true
 // The members a and b of a pointer union point to the same block; the writes through u.a and
 // u.b race.
 #include <pthread.h>

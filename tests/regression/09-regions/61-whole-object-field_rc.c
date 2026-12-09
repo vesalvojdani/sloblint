@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] "'region'"
+// PARAM: --set ana.activated[+] "'region'" --set exp.region-offsets true
 #include <pthread.h>
 
 struct pair {
