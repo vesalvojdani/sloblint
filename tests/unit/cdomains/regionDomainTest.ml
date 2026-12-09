@@ -276,6 +276,45 @@ let test_dummy _ =
   assert_bool "void variable" (not (Dummy.is_dummy ev));
   assert_bool "program variable" (not (Dummy.is_dummy gs))
 
+
+(* The library tables of [Region]: every key is specified by some library of [LibraryFunctions] and occurs
+   once in its table, and every argument position is below the number of arguments of the specification
+   where that number is fixed (not for variable arguments). *)
+let test_library_tables _ =
+  let open Region.Library in
+  let positions: 'a. 'a table -> ('a -> int list) -> (string * int list) list = fun t f -> List.map (fun (k, v) -> (k, f v)) t.entries in
+  let none _ = [] in
+  let tables = [
+    "returns_arg", positions returns_arg (List.map source_position);
+    "returns_library", positions returns_library none;
+    "keeps_arg", positions keeps_arg (fun i -> [i]);
+    "writes_arg_through", positions writes_arg_through Fun.id;
+    "returns_copy", positions returns_copy none;
+    "advances_dest", positions advances_dest none;
+    "stores_through", positions stores_through (fun s -> 0 :: (match s.value with Val i | Ptr i -> i) :: Option.to_list s.back);
+  ]
+  in
+  let libraries = ["c"; "posix"; "pthread"; "gcc"; "glibc"; "linux-userspace"; "linux-kernel"; "goblint"; "sv-comp";
+                   "klever"; "ncurses"; "zstd"; "pcre"; "zlib"; "liblzma"; "legacy"] in
+  let activated = GobConfig.get_list "lib.activated" in
+  GobConfig.set_list "lib.activated" (List.map (fun l -> `String l) libraries);
+  LibraryFunctions.reset_lazy ();
+  Fun.protect ~finally:(fun () -> GobConfig.set_list "lib.activated" activated; LibraryFunctions.reset_lazy ()) (fun () ->
+      List.iter (fun (table, entries) ->
+          let keys = List.map fst entries in
+          assert_equal ~msg:(table ^ ": duplicate key") (List.length keys) (List.length (List.sort_uniq String.compare keys));
+          List.iter (fun (k, ps) ->
+              let f = makeGlobalVar k (TFun (voidPtrType, None, true, [])) in
+              assert_bool (table ^ ": " ^ k ^ " is not specified") (LibraryFunctions.is_specified f);
+              let desc = LibraryFunctions.find f in
+              let accepts n = match desc.accs (List.init n (fun _ -> zero)) with _ -> true | exception Invalid_argument _ -> false in
+              match List.filter accepts (List.init 20 Fun.id) with
+              | [n] -> List.iter (fun i -> assert_bool (Printf.sprintf "%s: %s has %d arguments, not %d" table k n (i + 1)) (i < n)) ps
+              | _ -> ()
+            ) entries
+        ) tables
+    )
+
 let tests =
   "regionDomain" >::: [
     "canonical" >:: test_canonical;
@@ -293,4 +332,5 @@ let tests =
     "cut_closed" >:: test_cut_closed;
     "contains" >:: test_contains;
     "dummy" >:: test_dummy;
+    "library_tables" >:: test_library_tables;
   ]
