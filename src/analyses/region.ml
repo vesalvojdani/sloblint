@@ -11,6 +11,126 @@ open GoblintCil
 open Analyses
 open RegionDomain
 
+(** Library tables of the region analysis, by function name. Arguments are counted from 0. *)
+module Library =
+struct
+  (** A table from function names to entries. *)
+  type 'a table = {
+    entries: (string * 'a) list; (** the entries, in the order given *)
+    find: string -> 'a option;
+  }
+
+  (** The table of [entries]; [Invalid_argument] if a name occurs twice. *)
+  let table (entries: (string * 'a) list): 'a table =
+    let h = Hashtbl.create (List.length entries) in
+    List.iter (fun (k, v) ->
+        if Hashtbl.mem h k then invalid_arg ("Region.Library.table: duplicate entry " ^ k);
+        Hashtbl.add h k v
+      ) entries;
+    { entries; find = Hashtbl.find_opt h }
+
+  let set (l: string list): unit table = table (List.map (fun k -> (k, ())) l)
+  let mem (t: unit table) k = Option.is_some (t.find k)
+
+  (** Where a pointer result comes from. *)
+  type source =
+    | Arg of int (** the pointer argument *)
+    | Past of int (** a pointer further into the argument, cut to its variable as for byte arithmetic *)
+    | Or_new of int (** as [Arg], or [{#unknown}] when the argument is a null constant (the library allocates) *)
+    | Deref of int (** the pointer stored where the argument points *)
+
+  (** Functions returning a pointer into one of their arguments. Specials with a destination are
+      handled by [Spec.returned_names]. *)
+  let returns_arg = table [
+    "strchr", [Arg 0]; "__builtin_strchr", [Arg 0]; "strrchr", [Arg 0]; "strchrnul", [Arg 0];
+    "strpbrk", [Arg 0]; "strcasestr", [Arg 0]; "memchr", [Arg 0]; "memrchr", [Arg 0];
+    "rawmemchr", [Arg 0]; "stpcpy", [Past 0]; "basename", [Arg 0]; "dirname", [Arg 0];
+    "fgets", [Arg 0]; "__fgets_alias", [Arg 0]; "__fgets_chk", [Arg 0];
+    "strtok_r", [Arg 0; Deref 2]; "strsep", [Deref 0];
+    "getcwd", [Or_new 0]; "realpath", [Or_new 1];
+    "memmem", [Arg 0]; "__xpg_basename", [Arg 0]; "mkdtemp", [Arg 0]; "wcscat", [Arg 0]; "gcvt", [Arg 2];
+    "inet_ntop", [Arg 2]; "__inet_ntop_alias", [Arg 2]; "__inet_ntop_chk", [Arg 2]; "__inet_ntop_chk_warn", [Arg 2];
+    "localtime_r", [Arg 1]; "gmtime_r", [Arg 1];
+    "__atomic_load_n", [Deref 0]; "atomic_load", [Deref 0]; "atomic_load_explicit", [Deref 0];
+  ]
+
+  let source_position = function Arg i | Past i | Or_new i | Deref i -> i
+
+  (** Functions whose pointer result points to memory of the library that holds no bytes of an argument. *)
+  let returns_library = set [
+    "fopen"; "fdopen"; "freopen"; "popen"; "fopencookie"; "opendir"; "fdopendir"; "readdir"; "gzopen"; "gzdopen";
+    "dlopen"; "dlsym"; "dlerror"; "iconv_open"; "getenv"; "strerror"; "strsignal"; "hstrerror"; "gai_strerror";
+    "clnt_sperrno"; "zError"; "zlibVersion"; "lzma_version_string"; "pcre_version"; "inet_ntoa"; "l64a"; "crypt";
+    "ecvt"; "fcvt"; "localtime"; "gmtime"; "asctime"; "ctime"; "getdate"; "localeconv"; "nl_langinfo"; "nl_langinfo_l";
+    "gethostbyname"; "gethostbyaddr"; "gethostent"; "getpwnam"; "getpwuid"; "getpwent"; "getgrnam"; "getgrgid"; "getgrent";
+    "getservbyname"; "getservbyport"; "getservent"; "getprotobyname"; "getprotobynumber"; "getprotoent";
+    "getnetbyname"; "getnetbyaddr"; "getnetent"; "getutxent"; "getutxid"; "getutxline"; "pututxline"; "getlogin";
+    "getpass"; "ttyname"; "ptsname"; "hsearch"; "pthread_getspecific"; "dbm_open"; "dbm_fetch"; "dbm_firstkey";
+    "dbm_nextkey"; "fts_open"; "fts_read"; "__errno_location"; "__errno"; "__error"; "__h_errno_location";
+    "__ctype_b_loc"; "__ctype_tolower_loc"; "__ctype_toupper_loc"; "__builtin_return_address"; "pcre_compile";
+    "pcre_compile2"; "pcre_study"; "kmem_cache_create"; "clntudp_create"; "clntudp_bufcreate"; "svctcp_create";
+    "svcudp_create"; "authunix_create_default"; "PL_NewHashTable"; "initscr"; "newterm"; "keyname";
+  ]
+
+  (** Functions that keep a pointer argument beyond the call (in library state or for another thread),
+      with its position. *)
+  let keeps_arg = table [
+    "pthread_setspecific", 1; "putenv", 0; "setvbuf", 1; "setbuf", 1; "strtok", 0; "hsearch", 0;
+    "epoll_ctl", 3; "timer_create", 1; "fopencookie", 0; "usb_submit_urb", 0; "openlog", 0; "getopt", 1;
+    "getopt_long", 1;
+  ]
+
+  (** Functions that write through a [T **] argument a pointer into another argument, with the positions
+      of those [T **] arguments: the end of the parsed string ([strtol] family), the result argument of
+      the [_r] lookups, the advanced buffers of [iconv], the rest of the string ([strtok_r]). *)
+  let writes_arg_through = table [
+    "strtok_r", [2]; "strtol", [1]; "strtoll", [1]; "strtoul", [1]; "strtoull", [1]; "strtod", [1]; "__strtol_internal", [1];
+    "strtoul__extinline", [1]; "gethostbyname_r", [4]; "gethostbyaddr_r", [6]; "getservbyname_r", [5];
+    "readdir_r", [2]; "iconv", [1; 3];
+  ]
+
+  (** Functions whose result is new memory holding a copy of an argument. *)
+  let returns_copy = set ["strdup"; "__strdup"; "strndup"; "__strndup"]
+
+  (** Functions with a [Memcpy] special whose result points past the start of the destination (after the
+      copied bytes): cut to the destination's variable. The others return the destination itself. *)
+  let advances_dest = set ["mempcpy"; "__builtin___mempcpy_chk"; "memccpy"]
+
+  (** The value a function of [stores_through] stores. *)
+  type stored =
+    | Val of int (** the argument *)
+    | Ptr of int (** what the argument points to *)
+
+  (** A store through argument 0: [old = *arg0; *arg0 = value; *back = old]. *)
+  type store = {
+    value: stored;
+    returns_old: bool; (** the result is [old] *)
+    back: int option; (** the argument through which [old] is written back: [*expected] of a
+                          compare-exchange, [*ret] of [__atomic_exchange] *)
+  }
+
+  (** Functions that store a value through argument 0. *)
+  let stores_through =
+    let s value returns_old back = { value; returns_old; back } in
+    let c11 name st = [name, st; name ^ "_explicit", st] in
+    table @@ [
+      "__atomic_store_n", s (Val 1) false None;
+      "__atomic_store", s (Ptr 1) false None;
+      "__atomic_exchange_n", s (Val 1) true None;
+      "__atomic_exchange", s (Ptr 1) false (Some 2);
+      "__atomic_compare_exchange_n", s (Val 2) false (Some 1);
+      "__atomic_compare_exchange", s (Ptr 2) false (Some 1);
+      "__sync_lock_test_and_set", s (Val 1) true None;
+      "__sync_val_compare_and_swap", s (Val 2) true None;
+      "__sync_bool_compare_and_swap", s (Val 2) false None;
+      "atomic_init", s (Val 1) false None;
+    ]
+    @ c11 "atomic_store" (s (Val 1) false None)
+    @ c11 "atomic_exchange" (s (Val 1) true None)
+    @ c11 "atomic_compare_exchange_strong" (s (Val 2) false (Some 1))
+    @ c11 "atomic_compare_exchange_weak" (s (Val 2) false (Some 1))
+end
+
 module Spec =
 struct
   include Analyses.DefaultSpec
@@ -54,6 +174,12 @@ struct
     | NoOffset -> false
     | Field (f, o) -> not f.fcomp.cstruct || passes_union o
     | Index (_, o) -> passes_union o
+
+  (* Does Base invalidate all globals on a call of a function with specification [desc]? *)
+  let invalidates_globals (desc: LibraryDesc.t) = List.mem LibraryDesc.InvalidateGlobals desc.attrs
+
+  (** [{#threadret}]. *)
+  let threadret_set () = Names.of_name (Name.of_var (Dummy.threadret ()))
 
   let unknown_set () = Names.of_name (Name.of_var (Dummy.unknown ()))
   let with_unknown s = Names.join s (unknown_set ())
@@ -233,98 +359,21 @@ struct
     | Some lv -> store man man.local lv (D.ret au) ~index:`Kill
     | None -> man.local
 
-  (* Library tables, by function name. Arguments are counted from 0. *)
+  (* library calls *)
 
-  (* A table from function names to entries, built once; the first entry of a name counts. *)
-  let table (l: (string * 'a) list): string -> 'a option =
-    let h = Hashtbl.create (List.length l) in
-    List.iter (fun (k, v) -> Hashtbl.replace h k v) (List.rev l);
-    Hashtbl.find_opt h
-  let set (l: string list): string -> bool =
-    let h = Hashtbl.create (List.length l) in
-    List.iter (fun k -> Hashtbl.replace h k ()) l;
-    Hashtbl.mem h
+  open Library
 
-  (** Functions returning a pointer into one of their arguments: [`Arg i] the pointer argument [i];
-      [`Past i] a pointer further into argument [i], cut to its variable as for byte arithmetic;
-      [`Or_new i] the same as [`Arg i], or [{#unknown}] when that argument is a null constant (the
-      library allocates); [`Deref i] the pointer stored where argument [i] points. Specials with a
-      destination are handled in [returned]. *)
-  let returns_arg = table [
-    "strchr", [`Arg 0]; "__builtin_strchr", [`Arg 0]; "strrchr", [`Arg 0]; "strchrnul", [`Arg 0];
-    "strpbrk", [`Arg 0]; "strcasestr", [`Arg 0]; "memchr", [`Arg 0]; "memrchr", [`Arg 0];
-    "rawmemchr", [`Arg 0]; "stpcpy", [`Past 0]; "basename", [`Arg 0]; "dirname", [`Arg 0];
-    "fgets", [`Arg 0]; "__fgets_alias", [`Arg 0]; "__fgets_chk", [`Arg 0];
-    "strtok_r", [`Arg 0; `Deref 2]; "strsep", [`Deref 0];
-    "getcwd", [`Or_new 0]; "realpath", [`Or_new 1];
-    "memmem", [`Arg 0]; "__xpg_basename", [`Arg 0]; "mkdtemp", [`Arg 0]; "wcscat", [`Arg 0]; "gcvt", [`Arg 2];
-    "inet_ntop", [`Arg 2]; "__inet_ntop_alias", [`Arg 2]; "__inet_ntop_chk", [`Arg 2]; "__inet_ntop_chk_warn", [`Arg 2];
-    "localtime_r", [`Arg 1]; "gmtime_r", [`Arg 1];
-    "__atomic_load_n", [`Deref 0]; "atomic_load", [`Deref 0]; "atomic_load_explicit", [`Deref 0];
-  ]
+  (** Arguments of a call, each with its position (counted from 0). *)
+  type arg = int * exp
 
-  (** Functions whose pointer result points to memory of the library that holds no bytes of an argument. *)
-  let returns_library = set [
-    "fopen"; "fdopen"; "freopen"; "popen"; "fopencookie"; "opendir"; "fdopendir"; "readdir"; "gzopen"; "gzdopen";
-    "dlopen"; "dlsym"; "dlerror"; "iconv_open"; "getenv"; "strerror"; "strsignal"; "hstrerror"; "gai_strerror";
-    "clnt_sperrno"; "zError"; "zlibVersion"; "lzma_version_string"; "pcre_version"; "inet_ntoa"; "l64a"; "crypt";
-    "ecvt"; "fcvt"; "localtime"; "gmtime"; "asctime"; "ctime"; "getdate"; "localeconv"; "nl_langinfo"; "nl_langinfo_l";
-    "gethostbyname"; "gethostbyaddr"; "gethostent"; "getpwnam"; "getpwuid"; "getpwent"; "getgrnam"; "getgrgid"; "getgrent";
-    "getservbyname"; "getservbyport"; "getservent"; "getprotobyname"; "getprotobynumber"; "getprotoent";
-    "getnetbyname"; "getnetbyaddr"; "getnetent"; "getutxent"; "getutxid"; "getutxline"; "pututxline"; "getlogin";
-    "getpass"; "ttyname"; "ptsname"; "hsearch"; "pthread_getspecific"; "dbm_open"; "dbm_fetch"; "dbm_firstkey";
-    "dbm_nextkey"; "fts_open"; "fts_read"; "__errno_location"; "__errno"; "__error"; "__h_errno_location";
-    "__ctype_b_loc"; "__ctype_tolower_loc"; "__ctype_toupper_loc"; "__builtin_return_address"; "pcre_compile";
-    "pcre_compile2"; "pcre_study"; "kmem_cache_create"; "clntudp_create"; "clntudp_bufcreate"; "svctcp_create";
-    "svcudp_create"; "authunix_create_default"; "PL_NewHashTable"; "initscr"; "newterm"; "keyname";
-  ]
+  let arg_at (args: arg list) i = List.assoc_opt i args
 
-  (** Functions that keep a pointer argument beyond the call (in library state or for another thread). *)
-  let keeps_arg = table [
-    "pthread_setspecific", 1; "putenv", 0; "setvbuf", 1; "setbuf", 1; "strtok", 0; "hsearch", 0;
-    "epoll_ctl", 3; "timer_create", 1; "fopencookie", 0; "usb_submit_urb", 0; "openlog", 0; "getopt", 1;
-    "getopt_long", 1;
-  ]
+  (** The union of the names of the arguments [args]. *)
+  let names_of_args l d (args: arg list) = List.fold_left (fun acc (_, e) -> Names.join acc (names l d e)) (Names.empty ()) args
 
-  (** Functions that write through a [T **] argument a pointer into another argument, with the positions
-      of those [T **] arguments: the end of the parsed string ([strtol] family), the result argument of
-      the [_r] lookups, the advanced buffers of [iconv], the rest of the string ([strtok_r]). *)
-  let writes_arg_through = table [
-    "strtok_r", [2]; "strtol", [1]; "strtoll", [1]; "strtoul", [1]; "strtoull", [1]; "strtod", [1]; "__strtol_internal", [1];
-    "strtoul__extinline", [1]; "gethostbyname_r", [4]; "gethostbyaddr_r", [6]; "getservbyname_r", [5];
-    "readdir_r", [2]; "iconv", [1; 3];
-  ]
+  let names_of_arg l d = function Some e -> names l d e | None -> Names.empty ()
 
-  (** Functions whose result is new memory holding a copy of an argument. *)
-  let returns_copy = set ["strdup"; "__strdup"; "strndup"; "__strndup"]
-
-  (** Functions with a [Memcpy] special whose result points past the start of the destination (after the
-      copied bytes): cut to the destination's variable. The others return the destination itself. *)
-  let advances_dest = set ["mempcpy"; "__builtin___mempcpy_chk"; "memccpy"]
-
-  (** Functions that store a value through a pointer argument: the target argument; the stored value,
-      [`Val i] argument [i] or [`Ptr i] what argument [i] points to; whether the old value of the target
-      is returned; and an argument through which the old value is written back (compare-exchange
-      writes it to [*expected]; [__atomic_exchange] to [*ret]). Arguments are counted from 0. *)
-  let stores_through =
-    table @@
-    let c11 name v ret back = [name, (0, v, ret, back); name ^ "_explicit", (0, v, ret, back)] in
-    [
-      "__atomic_store_n", (0, `Val 1, false, None);
-      "__atomic_store", (0, `Ptr 1, false, None);
-      "__atomic_exchange_n", (0, `Val 1, true, None);
-      "__atomic_exchange", (0, `Ptr 1, false, Some 2);
-      "__atomic_compare_exchange_n", (0, `Val 2, false, Some 1);
-      "__atomic_compare_exchange", (0, `Ptr 2, false, Some 1);
-      "__sync_lock_test_and_set", (0, `Val 1, true, None);
-      "__sync_val_compare_and_swap", (0, `Val 2, true, None);
-      "__sync_bool_compare_and_swap", (0, `Val 2, false, None);
-      "atomic_init", (0, `Val 1, false, None);
-    ]
-    @ c11 "atomic_store" (`Val 1) false None
-    @ c11 "atomic_exchange" (`Val 1) true None
-    @ c11 "atomic_compare_exchange_strong" (`Val 2) false (Some 1)
-    @ c11 "atomic_compare_exchange_weak" (`Val 2) false (Some 1)
+  let is_pointer_arg ((_, e): arg) = isPointerType (Cilfacade.typeOf e)
 
   (* Can an object of type [t] hold a pointer to data? Pointers to functions do not count. *)
   let rec holds_pointer t = match unrollType t with
@@ -334,134 +383,170 @@ struct
     | TComp (ci, _) -> List.exists (fun f -> holds_pointer f.ftype) ci.cfields
     | _ -> false
 
-  (* The pointer type through which [f] writes argument [e]: the declared parameter type, else the
-     argument's own type before conversion. [e] is one of [args] itself, as [LibraryDesc.Accesses.find]
-     returns them, so physical equality finds its position even if another argument is equal to it. *)
-  let written_type (f: varinfo) args e =
-    let rec pos i = function [] -> None | a :: r -> if a == e then Some i else pos (i + 1) r in
-    match unrollType f.vtype, pos 0 args with
-    | TFun (_, Some formals, _, _), Some i when i < List.length formals ->
-      let (_, t, _) = List.nth formals i in t
-    | _ -> Cilfacade.typeOf (stripCasts e)
+  (** The arguments [desc] accesses with [kind] (and [deep], if given), in the order of
+      [LibraryDesc.Accesses.find]. The accesses of a specification depend only on the positions of the
+      arguments, so they are found by passing the positions as integer constants. *)
+  let accessed (desc: LibraryDesc.t) ~kind ?deep (args: arg list): arg list =
+    let position = function
+      | Const (CInt (i, _, _)) -> Z.to_int i
+      | _ -> invalid_arg "Region.accessed"
+    in
+    List.filter_map (fun e -> let i = position e in Option.map (fun e -> (i, e)) (arg_at args i))
+      (LibraryDesc.Accesses.find desc.accs ~kind ?deep (List.map (fun (i, _) -> integer i) args))
+
+  (* The target type of the argument's own type, casts stripped. *)
+  let own_target ((_, e): arg) = pointee (Cilfacade.typeOf (stripCasts e))
+
+  (* The pointer type through which [f] writes argument [(i, e)]: the declared type of parameter [i], else
+     the argument's own type with casts stripped. *)
+  let written_type (f: varinfo) ((i, e): arg) =
+    let formal = match unrollType f.vtype with
+      | TFun (_, Some formals, _, _) -> List.nth_opt formals i
+      | _ -> None
+    in
+    match formal with
+    | Some (_, t, _) -> t
+    | None -> Cilfacade.typeOf (stripCasts e)
 
   (* Arguments whose targets may receive pointers the analysis does not see: written ones whose target
      type can hold a pointer, by the declared parameter type or by the argument's own type with casts
      stripped; a deeply written argument also when its own target type is [void]. *)
-  let written_with_pointers (f: varinfo) (desc: LibraryDesc.t) args =
-    let own e = pointee (Cilfacade.typeOf (stripCasts e)) in
-    let typed e = holds_pointer (pointee (written_type f args e)) || holds_pointer (own e) in
-    let deep = List.filter (fun e -> typed e || isVoidType (own e)) (LibraryDesc.Accesses.find desc.accs ~kind:Write ~deep:true args) in
-    let shallow = List.filter typed (LibraryDesc.Accesses.find desc.accs ~kind:Write ~deep:false args) in
+  let written_with_pointers (f: varinfo) (desc: LibraryDesc.t) (args: arg list) =
+    let typed a = holds_pointer (pointee (written_type f a)) || holds_pointer (own_target a) in
+    let deep = List.filter (fun a -> typed a || isVoidType (own_target a)) (accessed desc ~kind:Write ~deep:true args) in
+    let shallow = List.filter typed (accessed desc ~kind:Write ~deep:false args) in
     deep @ shallow
 
-  (* Arguments the function only reads whose static target type, casts stripped, can hold a pointer
+  (* Arguments the function only reads whose own target type, casts stripped, can hold a pointer
      ([write(fd, &p, sizeof p)]): the bytes of a pointer leave the analysed code. *)
-  let read_with_pointers (desc: LibraryDesc.t) args =
-    let written = LibraryDesc.Accesses.find desc.accs ~kind:Write args in
-    List.filter (fun e ->
-        not (List.exists (CilType.Exp.equal e) written) && holds_pointer (pointee (Cilfacade.typeOf (stripCasts e)))
-      ) (LibraryDesc.Accesses.find desc.accs ~kind:Read args)
+  let read_with_pointers (desc: LibraryDesc.t) (args: arg list) =
+    let written = List.map fst (accessed desc ~kind:Write args) in
+    List.filter (fun ((i, _) as a) -> not (List.mem i written) && holds_pointer (own_target a)) (accessed desc ~kind:Read args)
+
+  (** The names that escape to code that is not analysed, to be linked with [#unknown]: for a function
+      without specification, the names of all arguments; otherwise the names of the argument the function
+      keeps ([Globalize], [keeps_arg]) and, for an [Unknown] special, the memory reached by the
+      arguments of [written_with_pointers] and [read_with_pointers] other than the [T **] arguments of
+      [writes_arg_through]. For a function of [stores_through] the arguments it only reads are left out:
+      they are the stored value, which [store_through] stores. *)
+  let escaping_names l d (f: varinfo) (desc: LibraryDesc.t) special ~specified (args: arg list) =
+    if not specified then names_of_args l d args
+    else
+      let kept = match special, keeps_arg.find f.vname with
+        | LibraryDesc.Globalize e, _ -> names l d e
+        | _, Some i -> names_of_arg l d (arg_at args i)
+        | _, None -> Names.empty ()
+      in
+      (* the memory a buffer argument reaches; an aggregate passed by value: the pointers it holds *)
+      let buffer (_, e) = if isPointerType (Cilfacade.typeOf e) then access_names l d e else names l d e in
+      let buffers args = List.fold_left (fun acc a -> Names.join acc (buffer a)) (Names.empty ()) args in
+      let accessed = match special with
+        | Unknown when Option.is_some (stores_through.find f.vname) -> buffers (written_with_pointers f desc args)
+        | Unknown ->
+          let through = Option.value ~default:[] (writes_arg_through.find f.vname) in
+          let mine (i, _) = not (List.mem i through) in
+          buffers (List.filter mine (written_with_pointers f desc args @ read_with_pointers desc args))
+        | _ -> Names.empty ()
+      in
+      Names.join kept accessed
+
+  (** For a function of [writes_arg_through] with an [Unknown] special: link the memory its [T **]
+      arguments point to with the names of its other pointer arguments. *)
+  let link_written_through man l d (f: varinfo) special ~specified (args: arg list) =
+    match writes_arg_through.find f.vname, special with
+    | Some is, LibraryDesc.Unknown when specified ->
+      let through = List.filter_map (fun i -> Option.map (fun e -> (i, e)) (arg_at args i)) is in
+      let target = List.fold_left (fun acc (_, e) -> Names.join acc (access_names l d e)) (Names.empty ()) through in
+      if Names.is_empty target then d
+      else
+        let others = List.filter (fun ((i, _) as a) -> is_pointer_arg a && not (List.mem i is)) args in
+        link man d (Names.join target (names_of_args l d others))
+    | _ -> d
+
+  (** For a function of [stores_through] with an [Unknown] special: [old = *arg0; *arg0 = value;
+      *back = old]. The state after the store, and [Some old] if the function returns [old]. *)
+  let store_through man l d (f: varinfo) special ~specified (args: arg list) =
+    match stores_through.find f.vname, special with
+    | Some { value; returns_old; back }, LibraryDesc.Unknown when specified ->
+      (match arg_at args 0 with
+       | Some target ->
+         let target = (Mem (strip_ptr_casts target), NoOffset) in
+         let through e = lval_names l d (Mem (strip_ptr_casts e), NoOffset) in
+         let value = match value with
+           | Val i -> names_of_arg l d (arg_at args i)
+           | Ptr i -> Option.fold ~none:(Names.empty ()) ~some:through (arg_at args i)
+         in
+         let old = lval_names l d target in
+         let d = store man d target value ~index:`Kill in
+         let d = match Option.bind back (arg_at args) with
+           | Some e -> store man d (Mem (strip_ptr_casts e), NoOffset) old ~index:`Kill
+           | None -> d
+         in
+         (d, if returns_old then Some old else None)
+       | None -> (d, None))
+    | _ -> (d, None)
+
+  (** The links of [Memcpy] (destination with source, cut to their variables), of a thread join (the
+      memory the result pointer points to with [#threadret]) and of a thread exit (the result with
+      [#threadret]). *)
+  let special_links man l d (special: LibraryDesc.special) =
+    match special with
+    | Memcpy { dest; src; _ } ->
+      link man d (cut_closed l Name.to_var (Names.join (names l d dest) (names l d src)))
+    | ThreadJoin { ret_var; _ } when not (isZero (Cil.constFold true ret_var)) ->
+      link man d (Names.join (deref l d ret_var) (threadret_set ()))
+    | ThreadExit { ret_val } -> link man d (Names.join (names l d ret_val) (threadret_set ()))
+    | _ -> d
+
+  (** The names of the result of a library call stored into [lv]: by the special,
+      the old value of [store_through] ([old]) or [returns_arg]; else [{#unknown}] for a function without
+      specification or of [returns_library], nothing for a result that cannot hold a pointer, and
+      otherwise the names of all pointer arguments with [#unknown]. *)
+  let returned_names l d (f: varinfo) special ~specified ~old (lv: lval) (args: arg list) =
+    let source = function
+      | Arg i -> names_of_arg l d (arg_at args i)
+      | Past i -> cut_closed l Name.to_var (names_of_arg l d (arg_at args i))
+      | Deref i -> (match arg_at args i with Some e -> lval_names l d (Mem e, NoOffset) | None -> Names.empty ())
+      | Or_new i -> (match arg_at args i with Some e when not (isZero (Cil.constFold true e)) -> names l d e | _ -> unknown_set ())
+    in
+    let returned = match (special: LibraryDesc.special) with
+      | Memcpy { dest; _ } when mem advances_dest f.vname -> Some (cut_closed l Name.to_var (names l d dest))
+      | Memcpy { dest; _ } | Memset { dest; _ } | Strcpy { dest; _ } | Strcat { dest; _ } -> Some (names l d dest)
+      | Strstr { haystack; _ } -> Some (names l d haystack)
+      | Identity e -> Some (names l d e)
+      | _ when Option.is_some old -> old
+      | _ when specified ->
+        Option.map (List.fold_left (fun acc s -> Names.join acc (source s)) (Names.empty ())) (returns_arg.find f.vname)
+      | _ -> None
+    in
+    match returned with
+    | Some n -> n
+    | None when not specified -> unknown_set ()
+    | None when not (ptr_or_agg (Cilfacade.typeOfLval lv)) -> Names.empty ()
+    | None when mem returns_library f.vname -> unknown_set ()
+    | None -> with_unknown (names_of_args l d (List.filter is_pointer_arg args)) (* it may point into any pointer argument *)
 
   (** Library calls other than allocation, by the function's specification. *)
   let library_call man d (lval: lval option) (f: varinfo) (desc: LibraryDesc.t) (args: exp list): D.t =
     let l = lookup man in
     let specified = LibraryFunctions.is_specified f in
     let special = desc.special args in
-    (* set [havoc] where Base invalidates all globals ([InvalidateGlobals]) *)
-    if List.mem LibraryDesc.InvalidateGlobals desc.attrs then set_havoc man;
-    let arg i = List.nth_opt args i in
-    let names_of = function Some e -> names l d e | None -> Names.empty () in
-    let union = List.fold_left (fun acc e -> Names.join acc (names l d e)) (Names.empty ()) in
-    let pointer_args = List.filter (fun e -> isPointerType (Cilfacade.typeOf e)) args in
-    (* what escapes to code that is not analysed *)
-    let escaping =
-      if not specified then union args
-      else
-        let kept = match special, keeps_arg f.vname with
-          | Globalize e, _ -> names l d e
-          | _, Some i -> names_of (arg i)
-          | _, None -> Names.empty ()
-        in
-        (* the memory a buffer argument reaches; an aggregate passed by value: the pointers it holds *)
-        let buffer e = if isPointerType (Cilfacade.typeOf e) then access_names l d e else names l d e in
-        let buffers l = List.fold_left (fun acc e -> Names.join acc (buffer e)) (Names.empty ()) l in
-        let accessed = match special with
-          | Unknown when Option.is_some (stores_through f.vname) -> buffers (written_with_pointers f desc args)
-          | Unknown ->
-            (* the [T **] arguments of [writes_arg_through] are handled below, without [#unknown] *)
-            let through = List.filter_map arg (Option.value ~default:[] (writes_arg_through f.vname)) in
-            let mine e = not (List.memq e through) in
-            buffers (List.filter mine (written_with_pointers f desc args @ read_with_pointers desc args))
-          | _ -> Names.empty ()
-        in
-        Names.join kept accessed
-    in
+    let args = List.mapi (fun i e -> (i, e)) args in
+    if invalidates_globals desc then set_havoc man;
+    let escaping = escaping_names l d f desc special ~specified args in
     let d = if Names.is_empty escaping then d else link man d (with_unknown escaping) in
-    (* a pointer into another argument written through a [T **] argument *)
-    let d = match writes_arg_through f.vname, special with
-      | Some is, Unknown when specified ->
-        let through = List.filter_map arg is in
-        let target = List.fold_left (fun acc e -> Names.join acc (access_names l d e)) (Names.empty ()) through in
-        if Names.is_empty target then d
-        else link man d (Names.join target (union (List.filter (fun e -> not (List.memq e through)) pointer_args)))
-      | _ -> d
-    in
-    (* a store through a pointer argument: [old = *target; *target = value; *back = old] *)
-    let (d, old) = match stores_through f.vname, special with
-      | Some (t, v, returns_old, back), Unknown when specified ->
-        (match arg t with
-         | Some target ->
-           let target = (Mem (strip_ptr_casts target), NoOffset) in
-           let through e = lval_names l d (Mem (strip_ptr_casts e), NoOffset) in
-           let value = match v with `Val i -> names_of (arg i) | `Ptr i -> Option.fold ~none:(Names.empty ()) ~some:through (arg i) in
-           let old = lval_names l d target in
-           let d = store man d target value ~index:`Kill in
-           let d = match Option.bind back arg with Some e -> store man d (Mem (strip_ptr_casts e), NoOffset) old ~index:`Kill | None -> d in
-           (d, if returns_old then Some old else None)
-         | None -> (d, None))
-      | _ -> (d, None)
-    in
-    let threadret = Names.of_name (Name.of_var (Dummy.threadret ())) in
-    let d = match special with
-      | Memcpy { dest; src; _ } ->
-        link man d (cut_closed l Name.to_var (Names.join (names l d dest) (names l d src)))
-      | ThreadJoin { ret_var; _ } when not (isZero (Cil.constFold true ret_var)) ->
-        link man d (Names.join (deref l d ret_var) threadret)
-      | ThreadExit { ret_val } -> link man d (Names.join (names l d ret_val) threadret)
-      | _ -> d
-    in
+    let d = link_written_through man l d f special ~specified args in
+    let (d, old) = store_through man l d f special ~specified args in
+    let d = special_links man l d special in
     match lval with
     | None -> d
-    | Some lv when specified && returns_copy f.vname ->
+    | Some lv when specified && mem returns_copy f.vname ->
       (* new memory: [•] in a tracked variable; any other cell needs nothing, as for allocation *)
       (match lv with
        | Var x, _ when tracked x -> store man d lv (Names.fresh ()) ~index:`Kill
        | _ -> d)
     | Some lv ->
-      let source = function
-        | `Arg i -> names_of (arg i)
-        | `Past i -> cut_closed l Name.to_var (names_of (arg i))
-        | `Deref i -> (match arg i with Some e -> lval_names l d (Mem e, NoOffset) | None -> Names.empty ())
-        | `Or_new i -> (match arg i with Some e when not (isZero (Cil.constFold true e)) -> names l d e | _ -> unknown_set ())
-      in
-      let returned = match special with
-        | Memcpy { dest; _ } when advances_dest f.vname -> Some (cut_closed l Name.to_var (names l d dest))
-        | Memcpy { dest; _ } | Memset { dest; _ } | Strcpy { dest; _ } | Strcat { dest; _ } -> Some (names l d dest)
-        | Strstr { haystack; _ } -> Some (names l d haystack)
-        | Identity e -> Some (names l d e)
-        | _ when Option.is_some old -> old
-        | _ when specified ->
-          Option.map (List.fold_left (fun acc s -> Names.join acc (source s)) (Names.empty ())) (returns_arg f.vname)
-        | _ -> None
-      in
-      let n = match returned with
-        | Some n -> n
-        | None when not specified -> unknown_set ()
-        | None when not (ptr_or_agg (Cilfacade.typeOfLval lv)) -> Names.empty ()
-        | None when returns_library f.vname -> unknown_set ()
-        | None -> with_unknown (union pointer_args) (* it may point into any pointer argument *)
-      in
-      store man d lv n ~index:`Kill
+      store man d lv (returned_names l d f special ~specified ~old lv args) ~index:`Kill
 
   let special man (lval: lval option) (f: varinfo) (args: exp list): D.t =
     (* an address held in an integer, passed to any library function, leaves the analysed code *)
