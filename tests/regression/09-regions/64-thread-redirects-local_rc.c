@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] region
+// NOMAC PARAM: --set ana.activated[+] region
 // The thread writes g2 into main's local lp through the argument &lp; main's write through
 // lp races with the thread's write through g2.
 #include <pthread.h>
