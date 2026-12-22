@@ -85,7 +85,7 @@ struct
   let special man lval f arglist =
     let desc = LF.find f in
     match desc.special arglist, f.vname with
-    | Lock { lock; _ }, _ ->
+    | Lock { lock; try_ = false; write = true; _ }, _ -> (* other locks are not added: they may have failed or are held for reading, so they don't exclude all other accesses under the same lock *)
       D.add (Analyses.ask_of_man man) lock man.local
     | Unlock lock, _ ->
       D.remove (Analyses.ask_of_man man) lock man.local
