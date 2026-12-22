@@ -218,34 +218,23 @@ struct
   (** [{#threadret}]. *)
   let threadret_set () = Names.of_name (Name.of_var (Dummy.threadret ()))
 
+  (** [{#unknown}]: also the names of an integer read from memory, which may hold an address. *)
   let unknown_set () = Names.of_name (Name.of_var (Dummy.unknown ()))
   let with_unknown s = Names.join s (unknown_set ())
+  let without_unknown s = Names.remove (`Left (Name.of_var (Dummy.unknown ()))) s
+  let has_unknown s = Names.mem (`Left (Name.of_var (Dummy.unknown ()))) s
   let name_at v o = Names.of_name (Name.of_offset ~tracked v o)
-
-  (* Does [e] read anything but tracked variables (after constant folding)? *)
-  let reads_memory e =
-    let rec exp = function
-      | Lval lv -> lval lv
-      | AddrOf lv | StartOf lv -> addr lv
-      | UnOp (_, e, _) | CastE (_, _, e) | Real e | Imag e | SizeOfE e | AlignOfE e -> exp e
-      | BinOp (_, a, b, _) -> exp a || exp b
-      | Question (c, a, b, _) -> exp c || exp a || exp b
-      | _ -> false
-    and lval = function
-      | Var v, o -> not (tracked v) || offs o
-      | Mem _, _ -> true
-    and addr = function
-      | Var _, o -> offs o
-      | Mem e, o -> exp e || offs o
-    and offs = function
-      | NoOffset -> false
-      | Field (_, o) -> offs o
-      | Index (i, o) -> exp i || offs o
-    in
-    exp (Cil.constFold true e)
 
   let pointee t = match unrollType t with TPtr (t, _) -> t | _ -> voidType
   let is_byte_type t = isVoidType t || Cilfacade.isCharType t
+
+  (* Can an object of type [t] hold a pointer to data? Pointers to functions do not count. *)
+  let rec holds_pointer t = match unrollType t with
+    | TPtr (t, _) -> not (isFunctionType t)
+    | TBuiltin_va_list _ -> true
+    | TArray (t, _, _) -> holds_pointer t
+    | TComp (ci, _) -> List.exists (fun f -> holds_pointer f.ftype) ci.cfields
+    | _ -> false
 
   (* Pointer arithmetic [p ± i] on a character or void pointer with an offset that is constant after folding. *)
   let rec const_byte_arith = function
@@ -258,14 +247,73 @@ struct
     | CastE (_, t, e) when isPointerType t && isPointerType (Cilfacade.typeOf e) -> strip_ptr_casts e
     | e -> e
 
+  (* The type that pointer [e] points to before the casts and the arithmetic in [e]. *)
+  let rec original_target e = match e with
+    | CastE (_, t, e) when isPointerType t && isPointerType (Cilfacade.typeOf e) -> original_target e
+    | BinOp ((PlusPI | IndexPI | MinusPI), p, _, _) -> original_target p
+    | _ -> pointee (Cilfacade.typeOf e)
+
+  (* Is [t] an arithmetic type other than a character type? *)
+  let is_number_type t = isArithmeticType t && not (Cilfacade.isCharType t)
+
+  (* Is [t] at least as large as a pointer? *)
+  let is_large t = try bitsSizeOf t >= bitsSizeOf voidPtrType with SizeOfError _ -> true
+
+  let rec element_type t = match unrollType t with TArray (t, _, _) -> element_type t | t -> t
+
+  (* Does the cast of pointer [e] with names [n] to pointer type [t] make a pointer to numbers from one to pointers, or the
+     converse? If the type of [e] before casts is [void *], the types of the variables in [n] decide. *)
+  let mixes_numbers l t e n =
+    let target = element_type (pointee t) in
+    let to_pointers o = holds_pointer target && is_number_type o || isPointerType target && not (holds_pointer o) in
+    let to_numbers o = is_number_type target && holds_pointer o in
+    match original_target e with
+    | o when isVoidType o ->
+      List.exists (fun x ->
+          let o = element_type (Name.type_of x) in
+          not (isVoidType o) && to_pointers o || to_numbers o && is_private l (Names.of_name x)
+        ) (Names.names n)
+    | o -> let o = element_type o in to_pointers o || to_numbers o
+
+  (* Can [memcpy] from pointer [src] with names [m] to pointer [dest] with names [n] make pointers from numbers, or numbers from
+     private pointers? Behind a [void *] a variable has its own type and a new block an unknown one; as destination the
+     block is taken to have the type of the source. *)
+  let copies_as_number l dest n src m =
+    let types e n = match original_target e with
+      | t when isVoidType t -> (if Names.has_bullet n then [voidType] else []) @ List.map (fun x -> element_type (Name.type_of x)) (Names.names n)
+      | t -> [element_type t]
+    in
+    let from_private = is_private l m in
+    let converts td ts = not (isVoidType td || Name.same_type td ts) && (holds_pointer td || from_private && (holds_pointer ts || isVoidType ts)) in
+    List.exists (fun td -> List.exists (converts td) (types src m)) (types dest n)
+
+  (* Is [lv] reached through a pointer cast from [void *] or [char *]? *)
+  let is_untyped = function
+    | Mem p, NoOffset -> is_byte_type (original_target p)
+    | _ -> false
+
+  (* Is [lv] reached through a pointer cast from a pointer to memory that can hold a pointer? *)
+  let is_in_pointers = function
+    | Mem p, NoOffset -> holds_pointer (original_target p)
+    | _ -> false
+
   (* names *)
 
-  (** The names of the value of [e] in state [d]. *)
+  (** The names of the value of [e] in state [d].
+
+      A number or character in memory may be an address or a byte of one. If its names are known when it is stored,
+      they are linked with [#unknown] (see [store_link]), so a number read from memory has only the name [#unknown].
+      The exception is memory that may be used for pointers and for numbers: through a union, a pointer cast
+      ({!mixes_numbers}, {!is_untyped}, {!is_in_pointers}) or [memcpy]. A pointer to it or read from it also has the
+      name [#unknown], and a number read from it also gets the names of a private cell. So does a number as large as a
+      pointer that is read through a pointer to numbers, because the pointer may come from a [void *]. *)
   let rec names l d (e: exp): Names.t =
     match e with
     | _ when CilType.Exp.equal e MyCFG.unknown_exp -> unknown_set ()
     | Lval lv -> lval_names l d lv
-    | AddrOf lv | StartOf lv -> addr_names l d lv
+    | AddrOf lv | StartOf lv ->
+      let n = addr_names l d lv in
+      if passes_union (snd lv) then with_unknown n else n
     | CastE (_, t, e') ->
       let container_of = if isPointerType t && Cilfacade.isStructOrUnionType (pointee t) then const_byte_arith e' else None in
       (match container_of with
@@ -283,8 +331,10 @@ struct
            if isZero (Cil.constFold true e') then Names.empty ()
            else
              let n = names l d e' in
-             if Names.is_empty n || reads_memory e' then with_unknown n else n
-         else names l d e')
+             if Names.is_empty n then unknown_set () else n
+         else
+           let n = names l d e' in
+           if isPointerType t && isPointerType (Cilfacade.typeOf e') && mixes_numbers l t e' n then with_unknown n else n)
     | UnOp (LNot, _, _) -> Names.empty ()
     | UnOp ((Neg | BNot), e', _) -> cut_closed l Name.to_var (names l d e')
     | Real e' | Imag e' -> names l d e'
@@ -304,11 +354,18 @@ struct
     let t = Cilfacade.typeOfLval lv in
     match host with
     | Var x when tracked x ->
-      if ptr_or_agg t || is_scalar_var x o || passes_union o then D.find x d
-      else Names.empty ()
+      let n = D.find x d in
+      if is_scalar_var x o then n
+      else if passes_union o then with_unknown n
+      else if ptr_or_agg t || has_unknown n then n
+      else unknown_set ()
     | _ ->
       let cell = addr_names l d lv in
-      if ptr_or_agg t || passes_union o || is_private l cell then cell else Names.empty ()
+      if ptr_or_agg t then
+        if passes_union o then with_unknown cell else cell
+      else if passes_union o || is_untyped lv || is_in_pointers lv || has_unknown cell || (match lv with Mem _, NoOffset -> is_large t | _ -> false) then
+        with_unknown (Names.filter (fun e -> is_private l (Names.singleton e)) cell)
+      else unknown_set ()
 
   (* The names of the memory denoted by [lv] (its address). *)
   and addr_names l d (host, o) =
@@ -341,13 +398,21 @@ struct
     Option.iter (fun c -> let p = G.of_part (Part.add c (Part.empty ())) in List.iter (fun v -> man.sideg (V.owner v) p) (owners c)) c;
     d
 
-  (** The names linked by a store of a value with names [n] into [lv], which is not a tracked variable:
-      none if [n] is empty; the names of the cell with [n] if [lv] has pointer or aggregate type; [n] with
-      [#unknown] otherwise. *)
+  (** The names linked by a store of a value with names [n] into [lv], which is not a tracked variable: none if
+      [n] is empty, and the names of the cell with [n] if [lv] has pointer or aggregate type. For a number:
+      - the names of the cell with [n] and [#unknown] if the cell may be read as a pointer later;
+      - otherwise [n] with [#unknown], or none if [n] is only [#unknown]. *)
   let store_link man d (lv: lval) (n: Names.t): Names.t =
-    if Names.is_empty n then Names.empty ()
-    else if ptr_or_agg (Cilfacade.typeOfLval lv) then Names.join (addr_names (lookup man) d lv) n
-    else with_unknown n
+    if Names.is_empty n then n
+    else
+      let l = lookup man in
+      let cell = addr_names l d lv in
+      if ptr_or_agg (Cilfacade.typeOfLval lv) then Names.join cell n
+      else
+        let known = without_unknown n in
+        if has_unknown cell || is_in_pointers lv || is_untyped lv && is_large (Cilfacade.typeOfLval lv) then with_unknown (Names.join cell known)
+        else if Names.is_empty known then known
+        else with_unknown known
 
   (** Store a value with names [n] into [lv]; [index] maintains the symbolic indices when [lv] is a tracked
       scalar: [`Assign rval] for an assignment, [`Kill] for a call or library result. *)
@@ -357,8 +422,8 @@ struct
       if is_scalar_var x o then
         let d = D.set x n d in
         match index with `Assign e -> D.index_assigned x e d | `Kill -> D.kill x d
-      else if ptr_or_agg (Cilfacade.typeOfLval lv) then D.set x (Names.join (D.find x d) n) d
-      else if Names.is_empty n then d
+      else if ptr_or_agg (Cilfacade.typeOfLval lv) || passes_union o then D.set x (Names.join (D.find x d) n) d
+      else if Names.is_empty (without_unknown n) then d
       else link man d (with_unknown n) (* a named integer in a field or element: not remembered there *)
     | _ -> link man d (store_link man d lv n)
 
@@ -420,14 +485,6 @@ struct
   let names_of_arg l d = function Some e -> names l d e | None -> Names.empty ()
 
   let is_pointer_arg ((_, e): arg) = isPointerType (Cilfacade.typeOf e)
-
-  (* Can an object of type [t] hold a pointer to data? Pointers to functions do not count. *)
-  let rec holds_pointer t = match unrollType t with
-    | TPtr (t, _) -> not (isFunctionType t)
-    | TBuiltin_va_list _ -> true
-    | TArray (t, _, _) -> holds_pointer t
-    | TComp (ci, _) -> List.exists (fun f -> holds_pointer f.ftype) ci.cfields
-    | _ -> false
 
   (** The arguments [desc] accesses with [kind] (and [deep], if given), in the order of
       [LibraryDesc.Accesses.find]. The accesses of a specification depend only on the positions of the
@@ -550,7 +607,9 @@ struct
   let special_links man l d (special: LibraryDesc.special) =
     match special with
     | Memcpy { dest; src; _ } ->
-      link man d (cut_closed l Name.to_var (Names.join (names l d dest) (names l d src)))
+      let n = names l d dest and m = names l d src in
+      let both = cut_closed l Name.to_var (Names.join n m) in
+      link man d (if copies_as_number l dest n src m then with_unknown both else both)
     | ThreadJoin { ret_var; _ } when not (isZero (Cil.constFold true ret_var)) ->
       link man d (Names.join (deref l d ret_var) (threadret_set ()))
     | ThreadExit { ret_val } -> link man d (Names.join (names l d ret_val) (threadret_set ()))
@@ -558,8 +617,8 @@ struct
 
   (** The names of the result of a library call stored into [lv]: by the special,
       the old value of [store_through] ([old]) or [returns_arg]; else [{#unknown}] for a function without
-      specification or of [returns_library], nothing for a result that cannot hold a pointer, and
-      otherwise the names of all pointer arguments with [#unknown]. *)
+      specification or of [returns_library] and for a number, and otherwise the names of all pointer arguments
+      with [#unknown]. *)
   let returned_names l d (f: varinfo) special ~specified ~old (lv: lval) (args: arg list) =
     let source = function
       | Arg i -> names_of_arg l d (arg_at args i)
@@ -580,8 +639,7 @@ struct
     match returned with
     | Some n -> n
     | None when not specified -> unknown_set ()
-    | None when not (ptr_or_agg (Cilfacade.typeOfLval lv)) -> Names.empty ()
-    | None when mem returns_library f.vname -> unknown_set ()
+    | None when not (ptr_or_agg (Cilfacade.typeOfLval lv)) || mem returns_library f.vname -> unknown_set ()
     | None -> with_unknown (names_of_args l d (List.filter is_pointer_arg args)) (* it may point into any pointer argument *)
 
   (** The destination [&x] of [__builtin_va_arg] with tracked [x] gets [{#unknown}]: CIL passes it as the last
@@ -590,6 +648,12 @@ struct
     List.fold_left (fun d (_, e) -> match stripCasts e with
         | AddrOf ((Var x, _) as lv) when tracked x -> store man d lv (unknown_set ()) ~index:`Kill
         | _ -> d) d args
+
+  (** Memory that is used for pointers and for numbers (see [names]) is linked with [#unknown] if a library function gets a
+      pointer to numbers in it: the function may return or copy a pointer as a number. *)
+  let link_mixed man l d (args: arg list) =
+    let rec to_number e = is_number_type (pointee (Cilfacade.typeOf e)) || match e with CastE (_, _, e) -> to_number e | _ -> false in
+    List.fold_left (fun d (_, e) -> let n = names l d e in if to_number e && has_unknown n then link man d n else d) d args
 
   (** Library calls other than allocation, by the function's specification. *)
   let library_call man d (lval: lval option) (f: varinfo) (desc: LibraryDesc.t) (args: exp list): D.t =
@@ -603,6 +667,7 @@ struct
     let d = link_written_through man l d f special ~specified args in
     let (d, old) = store_through man l d f special ~specified args in
     let d = special_links man l d special in
+    let d = link_mixed man l d (List.filter is_pointer_arg args) in
     let d = va_arg_destination man d args in
     match lval with
     | None -> d

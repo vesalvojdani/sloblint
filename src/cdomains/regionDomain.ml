@@ -141,6 +141,9 @@ struct
     let sg t = typeSigWithAttrs (fun _ -> []) t in
     typsig_equal (sg t1) (sg t2)
 
+  (** The type of the memory a name denotes; of the whole variable if the path has none. *)
+  let type_of ((v, p): t): typ = try Path.type_of ~base:v.vtype p with Offset.Type_of_error _ -> v.vtype
+
   let rec contains_type t typ =
     same_type t typ ||
     match unrollType t with
