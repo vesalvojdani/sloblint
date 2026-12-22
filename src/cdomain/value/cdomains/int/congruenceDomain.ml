@@ -227,9 +227,9 @@ struct
     | Some (c, m), Some (c', m') ->
       let (_, max_ik) = range ik in
       if m =: Z.zero && m' =: Z.zero then
-        normalize ik @@ Some (Z.logand max_ik (Z.shift_left c (Z.to_int c')), Z.zero)
+        normalize ik @@ Some (Z.logand max_ik (Z.shift_left c (Size.shift_amount ik c')), Z.zero)
       else
-        let x = Z.logand max_ik (Z.shift_left Z.one (Z.to_int c')) in (* 2^c' *)
+        let x = Z.logand max_ik (Z.shift_left Z.one (Size.shift_amount ik c')) in (* 2^c' *)
         (* TODO: commented out because fails test with _Bool *)
         (* if is_prime (m' +: Z.one) then
              normalize ik @@ Some (x *: c, Z.gcd (x *: m) ((c *: x) *: (m' +: Z.one)))
