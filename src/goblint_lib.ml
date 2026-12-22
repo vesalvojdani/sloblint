@@ -13,6 +13,7 @@ module Server = Server
 module Node = Node
 module Edge = Edge
 module MyCFG = MyCFG
+module InlineAsm = InlineAsm
 module CfgTools = CfgTools
 
 (** {2 Specification}
