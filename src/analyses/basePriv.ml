@@ -442,8 +442,13 @@ struct
       (* Additionally filter get_m in case it contains variables it no longer protects. *)
       let is_in_Gm x _ = is_protected_by ask m x in
       let get_m = CPA.filter is_in_Gm get_m in
+      (* The local value of an unprotected global may be stale, see read_global, so it must not refine the published value.
+         Join it instead of removing it, because it may also be missing from the published value, e.g. if it only escapes in one branch. *)
+      let is_unprotected_global x _ = is_global ask x && is_unprotected ask x in
+      let unprotected = CPA.filter is_unprotected_global st.cpa in
+      let protected = CPA.filter (fun x v -> not (is_unprotected_global x v)) st.cpa in
       let long_meet m1 m2 = CPA.nonidempotent_union VD.meet m1 m2 in (* TODO: idempotent_union if not using int domain refinement *)
-      let meet = long_meet st.cpa get_m in
+      let meet = long_meet protected (CPA.join unprotected get_m) in
       if M.tracing then M.tracel "priv" "LOCK %a:\n  get_m: %a\n  meet: %a" LockDomain.MustLock.pretty m CPA.pretty get_m CPA.pretty meet;
       {st with cpa = meet}
     )
@@ -598,7 +603,10 @@ struct
       let is_in_Gm x _ = is_protected_by ~protection:Weak ask m x in
       let local_m = CPA.filter is_in_Gm local_m in
       let r = CPA.join get_m local_m in
-      let meet = long_meet st.cpa r in
+      let is_unprotected_global x _ = is_global ask x && is_unprotected ask ~protection:Weak x in
+      let unprotected = CPA.filter is_unprotected_global st.cpa in
+      let protected = CPA.filter (fun x v -> not (is_unprotected_global x v)) st.cpa in
+      let meet = long_meet protected (CPA.join unprotected r) in (* as in PerMutexMeetPriv.lock *)
       {st with cpa = meet}
     )
     else
