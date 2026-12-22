@@ -363,6 +363,52 @@ struct
         end
       | _ -> None
 
+  (** The offset [n] bytes away from offset [o], which is an offset into an object of type [t],
+      if this position leaves the innermost sub-object that [o] leads to, but not all of the structs that contain it.
+      This is the case for [container_of] with a nested member, which subtracts the offsets of all these steps at once.
+      The types of the steps are used instead of [t], because private data may be stored in an array member of another type.
+      [None] if no sub-object starts there (see {!offset_of_bytes}), if the position depends on an index that is not definite,
+      or if it is after the end of an array whose element [o] leads to, or before the start of an array of characters with a length,
+      because these are ordinary indices out of the bounds of the array. *)
+  let offset_in_enclosing (t: typ) (o: Offs.t) (n: Z.t): Offs.t option =
+    let size_of t = try Some (Cilfacade.bytesSizeOf t) with SizeOfError _ -> None in
+    let is_in t b = Z.geq b Z.zero && (match size_of t with Some size -> Z.lt b (Z.of_int size) | None -> false) in
+    let sub_object t b = offset_of_bytes ~target_size:max_int t b in (* the outermost sub-object that starts there *)
+    let is_string t = match Cil.unrollType t with
+      | TArray (et, len, _) when Cilfacade.isCharType et -> (match Cil.lenOfArray len with len -> len > 0 | exception LenOfArray -> false)
+      | _ -> false
+    in
+    (* [Ok (Some o')] if [o'] is the resulting offset into the object of type [t], [Ok None] if there is none,
+       [Error b] if the position is [b] bytes from the start of this object. *)
+    let rec go t: Offs.t -> (Offs.t option, Z.t) result = function
+      | `NoOffset -> Error n
+      | `Index (i, o') ->
+        let elem = Option.get (index_elem_typ (Some t)) in
+        begin match go elem o', IdxDom.to_int i, size_of elem with
+          | Ok o'', _, _ -> Ok (Option.map (fun o'' -> `Index (i, o'')) o'')
+          | Error b, Some i, Some size -> Error (Z.add (Z.mul i (Z.of_int size)) b)
+          | Error _, _, _ -> Ok None
+        end
+      | `Field (f, o') ->
+        let is_innermost = match o' with `NoOffset | `Index (_, `NoOffset) -> true | _ -> false in
+        let is_index = match o' with `Index _ -> true | _ -> false in
+        match go f.ftype o' with
+        | Ok o'' -> Ok (Option.map (fun o'' -> `Field (f, o'')) o'')
+        | Error b when f.fbitfield <> None -> Ok None
+        | Error b when is_innermost && (is_in f.ftype b || is_index && (Z.geq b Z.zero || is_string f.ftype)) -> Ok None
+        | Error b when is_in f.ftype b -> Ok (Option.map (fun o'' -> `Field (f, o'')) (sub_object f.ftype b))
+        | Error b ->
+          match Cilfacade.fieldBytesOffsetOnly f with
+          | field_offset ->
+            let b = Z.add (Z.of_int field_offset) b in
+            let struct_t = TComp (f.fcomp, []) in
+            if is_in struct_t b then Ok (sub_object struct_t b) else Error b
+          | exception SizeOfError _ -> Ok None
+    in
+    match go t o with
+    | Ok o' -> o'
+    | Error _ -> None
+
   (* Evaluate binop for two abstract values: *)
   (* [t1] is the static type of the first operand, if known; it is needed for [MinusPP]. *)
   let evalbinop_base ~man ?t1 (op: binop) (a1:value) (a2:value) (t:typ) :value =
@@ -466,8 +512,20 @@ struct
             | o -> o
           end
       in
+      (* Only for arithmetic in bytes, where the program computes a position from the layout.
+         Other pointer arithmetic has to stay in the object, so no assumption is made about what follows it. *)
+      let in_enclosing (x: varinfo) o =
+        match target_typ, n_bytes with
+        | Some target, Some n_bytes when Cil.isVoidType target || Cilfacade.isCharType target -> offset_in_enclosing x.vtype o n_bytes
+        | _, _ -> None
+      in
       match addr with
-      | Addr (x, o) -> AD.of_mval (x, addToOffset (Some x.vtype) o)
+      | Addr (x, o) ->
+        let o' = match in_enclosing x o with
+          | Some o' -> o'
+          | None -> addToOffset (Some x.vtype) o
+        in
+        AD.of_mval (x, o')
       | NullPtr -> AD.of_int n
       | UnknownPtr
       | StrPtr _ ->
