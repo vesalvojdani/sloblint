@@ -712,6 +712,11 @@ struct
       List.fold_left (fun d (_, _, lv) -> store man d lv (unknown_set ()) ~index:`Kill) d outs
     | _ -> man.local
 
+  (* The value given to [longjmp] is assigned to the result of [setjmp]. *)
+  let event man (e: Events.t) oman = match e with
+    | Longjmped { lval = Some lv } -> store man man.local lv (unknown_set ()) ~index:`Kill
+    | _ -> man.local
+
   (* threads *)
 
   let startstate v = D.entry ()

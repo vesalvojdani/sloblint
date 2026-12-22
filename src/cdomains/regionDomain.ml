@@ -461,8 +461,10 @@ let classify (l: lookup) (s: Names.t): Answer.t =
   else if top_closed l c then NoOpinion
   else Known (Names.map_names Name.drop_indices (Names.remove_bullet c))
 
-(** Names for [Queries.Regions]: the closed names with their indices, or [] if empty, fresh, private or top. *)
+(** Names for [Queries.Regions]: the closed name with its indices if it is the only one, or [] if there are
+    several or the set is empty, fresh, private or top. The client takes the returned name as the root the
+    block hangs off, and with several names (a control-flow join, or a class of connected owners) the root is not known. *)
 let regions (l: lookup) (s: Names.t): Name.t list =
   match classify l s with
-  | Known _ -> Names.names (Names.remove_bullet (closure l.find s))
+  | Known _ -> (match Names.names (Names.remove_bullet (closure l.find s)) with [n] -> [n] | _ -> [])
   | _ -> []
