@@ -64,7 +64,7 @@ struct
     "ecvt"; "fcvt"; "localtime"; "gmtime"; "asctime"; "ctime"; "getdate"; "localeconv"; "nl_langinfo"; "nl_langinfo_l";
     "gethostbyname"; "gethostbyaddr"; "gethostent"; "getpwnam"; "getpwuid"; "getpwent"; "getgrnam"; "getgrgid"; "getgrent";
     "getservbyname"; "getservbyport"; "getservent"; "getprotobyname"; "getprotobynumber"; "getprotoent";
-    "getnetbyname"; "getnetbyaddr"; "getnetent"; "getutxent"; "getutxid"; "getutxline"; "pututxline"; "getlogin";
+    "getnetbyname"; "getnetbyaddr"; "getnetent"; "getutxent"; "getutxid"; "getutxline"; "getlogin";
     "getpass"; "ttyname"; "ptsname"; "hsearch"; "pthread_getspecific"; "dbm_open"; "dbm_fetch"; "dbm_firstkey";
     "dbm_nextkey"; "fts_open"; "fts_read"; "__errno_location"; "__errno"; "__error"; "__h_errno_location";
     "__ctype_b_loc"; "__ctype_tolower_loc"; "__ctype_toupper_loc"; "__builtin_return_address"; "pcre_compile";
@@ -556,6 +556,13 @@ struct
     | None when mem returns_library f.vname -> unknown_set ()
     | None -> with_unknown (names_of_args l d (List.filter is_pointer_arg args)) (* it may point into any pointer argument *)
 
+  (** The destination [&x] of [__builtin_va_arg] with tracked [x] gets [{#unknown}]: CIL passes it as the last
+      argument without marking [x] address-taken. *)
+  let va_arg_destination man d (args: arg list) =
+    List.fold_left (fun d (_, e) -> match stripCasts e with
+        | AddrOf ((Var x, _) as lv) when tracked x -> store man d lv (unknown_set ()) ~index:`Kill
+        | _ -> d) d args
+
   (** Library calls other than allocation, by the function's specification. *)
   let library_call man d (lval: lval option) (f: varinfo) (desc: LibraryDesc.t) (args: exp list): D.t =
     let l = lookup man in
@@ -568,6 +575,7 @@ struct
     let d = link_written_through man l d f special ~specified args in
     let (d, old) = store_through man l d f special ~specified args in
     let d = special_links man l d special in
+    let d = va_arg_destination man d args in
     match lval with
     | None -> d
     | Some lv when specified && mem returns_copy f.vname ->
