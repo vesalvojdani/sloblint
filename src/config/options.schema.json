@@ -1592,6 +1592,13 @@
               "type": "boolean",
               "default": true
             },
+            "pointer": {
+              "title": "sem.unknown_function.pointer",
+              "description":
+                "A function without definition that is only reached through a function pointer with unknown value has the effects of an unknown function call. If disabled, it returns an unknown value without any effect. This is what the SV-COMP rules say about undefined functions. In LDV driver tasks such pointers are operations that come from outside of the driver, and assuming that they change all globals loses correct verdicts there. Functions of the program that the pointer may point to are called in both cases.",
+              "type": "boolean",
+              "default": true
+            },
             "invalidate": {
               "title": "sem.unknown_function.invalidate",
               "type": "object",

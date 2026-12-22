@@ -2264,7 +2264,9 @@ struct
         let start_funvars = AD.to_var_may start_addr in
         let start_funvars_with_unknown =
           if AD.mem Addr.UnknownPtr start_addr then
-            dummyFunDec.svar :: start_funvars
+            let start_type = TFun (voidPtrType, Some [("arg", voidPtrType, [])], false, []) in
+            let possible = Cilfacade.unknown_call_targets start_type [ptc_arg] in
+            dummyFunDec.svar :: start_funvars @ List.filter (fun f -> not (List.exists (CilType.Varinfo.equal f) start_funvars)) possible
           else
             start_funvars
         in

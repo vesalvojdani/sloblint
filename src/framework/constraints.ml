@@ -204,7 +204,8 @@ struct
     let d = S.branch man e tv in (* Force transfer function to be evaluated before dereferencing in common_join argument. *)
     common_join man d !r !spawns
 
-  let tf_normal_call man lv e (f:fundec) args getl sidel demandl getg sideg =
+  (** @param insensitive whether [f] is analyzed in one fixed context instead of the one that its entry state gives. *)
+  let tf_normal_call ~insensitive man lv e (f:fundec) args getl sidel demandl getg sideg =
     let combine (cd, fc, fd) =
       if M.tracing then M.traceli "combine" "local: %a" S.D.pretty cd;
       if M.tracing then M.trace "combine" "function: %a" S.D.pretty fd;
@@ -258,7 +259,7 @@ struct
       r
     in
     let paths = S.enter man lv e f args in
-    let paths = List.map (fun (c,v) -> (c, S.context man f v, v)) paths in
+    let paths = List.map (fun (c,v) -> (c, (if insensitive then S.startcontext () else S.context man f v), v)) paths in
     List.iter (fun (c,fc,v) -> if not (S.D.is_bot v) then sidel (FunctionEntry f, fc) v) paths;
     let paths = List.map (fun (c,fc,v) -> (c, fc, if S.D.is_bot v then v else getl (Function f, fc))) paths in
     (* Don't filter bot paths, otherwise LongjmpLifter is not called. *)
@@ -301,18 +302,25 @@ struct
       | _  -> S.special man lv f args
     in
     let man, r, spawns = common_man var edge prev_node d getl sidel demandl getg sideg in
-    let functions =
+    let functions, may_be_undefined =
       match e with
       | Lval (Var v, NoOffset) ->
         (* Handle statically known function call directly.
            Allows deactivating base. *)
-        [v]
+        [(v, `Known)], false
       | _ ->
         (* Depends on base for query. *)
         let ad = man.ask (Queries.EvalFunvar e) in
-        Queries.AD.to_var_may ad (* TODO: don't convert, handle UnknownPtr below *)
+        let known = Queries.AD.to_var_may ad in
+        if Queries.AD.may_be_unknown ad then
+          (* The unknown address may be that of a function of the program or of a function outside of it. *)
+          let possible = Cilfacade.unknown_call_targets (Cilfacade.typeOf e) args in
+          let is_known f = List.exists (CilType.Varinfo.equal f) known in
+          List.map (fun f -> (f, `Known)) known @ List.filter_map (fun f -> if is_known f then None else Some (f, `Possible)) possible, true
+        else
+          List.map (fun f -> (f, `Known)) known, false
     in
-    let one_function f =
+    let one_function (f, target) =
       match Cil.unrollType f.vtype with
       | TFun (_, params, var_arg, attrs)  ->
         if Cil.hasAttribute "missingproto" attrs then (
@@ -330,7 +338,8 @@ struct
                M.info ~category:Analyzer "Using special for defined function %s" f.vname;
                tf_special_call man f
              | fd ->
-               tf_normal_call man lv e fd args getl sidel demandl getg sideg
+               (* One of the possible functions may contain this call, although the program is not recursive. One context for all such calls keeps the number of contexts finite, whatever changes along them. *)
+               tf_normal_call ~insensitive:(target = `Possible) man lv e fd args getl sidel demandl getg sideg
              | exception Not_found ->
                tf_special_call man f)
           in
@@ -345,6 +354,8 @@ struct
         None
     in
     let funs = List.filter_map one_function functions in
+    (* [dummyFunDec] stands for a function without definition, as for threads created from an unknown start routine (see {!LibraryFunctions.unknown_desc}). *)
+    let funs = if may_be_undefined then tf_special_call man Cil.dummyFunDec.svar :: funs else funs in
     if [] = funs && not (S.D.is_bot man.local) then begin
       M.msg_final Warning ~category:Unsound ~tags:[Category Call] "No suitable function to call";
       M.warn ~category:Unsound ~tags:[Category Call] "No suitable function to be called at call site. Continuing with state before call.";
