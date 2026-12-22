@@ -157,13 +157,41 @@ struct
 
   let name () = "region"
 
-  type marshal = Dummy.Arg.marshal
-  let init marshal = Dummy.unmarshal marshal
-  let finalize () = Dummy.Arg.marshal ()
-
   (* variables *)
 
-  let tracked (v: varinfo) = not v.vglob && not v.vaddrof
+  (* Does constraint [c] of an inline assembly operand allow memory? Then the assembly may get the address of
+     the operand and keep it, also when the operand is only written. *)
+  let allows_memory c = String.exists (fun l -> String.contains "moVgX<>" l) c
+
+  (** The variables that are memory operands of inline assembly, by [vid]. CIL sets [vaddrof] only for [&x] and
+      for arrays used as expressions. *)
+  let asm_memory_operands: (int, unit) Hashtbl.t ResettableLazy.t = ResettableLazy.from_fun (fun () ->
+      let h = Hashtbl.create 113 in
+      let operand constr = function
+        | (Var v, _) when allows_memory constr -> Hashtbl.replace h v.vid ()
+        | _ -> ()
+      in
+      let visitor = object
+        inherit nopCilVisitor
+        method! vexpr _ = SkipChildren
+        method! vstmt s =
+          (match s.skind with
+           | Asm { outputs; inputs; _ } ->
+             List.iter (fun (_, constr, lv) -> operand constr lv) outputs;
+             List.iter (function (_, constr, (Lval lv | StartOf lv)) -> operand constr lv | _ -> ()) inputs
+           | _ -> ());
+          DoChildren
+      end in
+      visitCilFileSameGlobals visitor !Cilfacade.current_file;
+      h)
+
+  let tracked (v: varinfo) = not v.vglob && not v.vaddrof && not (Hashtbl.mem (ResettableLazy.force asm_memory_operands) v.vid)
+
+  type marshal = Dummy.Arg.marshal
+  let init marshal =
+    ResettableLazy.reset asm_memory_operands;
+    Dummy.unmarshal marshal
+  let finalize () = Dummy.Arg.marshal ()
 
   (* The formals and locals of [f]. *)
   let locals (f: fundec) = f.sformals @ f.slocals
@@ -604,11 +632,17 @@ struct
     | Realloc _, None -> d
     | _ -> library_call man d lval f desc args
 
-  (* Inline assembly: inputs with names are linked with [#unknown], outputs are assigned [{#unknown}]. *)
+  (* Inline assembly: inputs with names are linked with [#unknown], outputs are assigned [{#unknown}]. An output
+     with constraint "+" is also an input, and so is the address of an operand that may be in memory. *)
   let asm man =
     match man.edge with
     | MyCFG.ASM (_, outs, ins) ->
-      let n = List.fold_left (fun acc (_, _, e) -> Names.join acc (names (lookup man) man.local e)) (Names.empty ()) ins in
+      let address constr lv = if allows_memory constr then [AddrOf lv] else [] in
+      let inputs =
+        List.concat_map (fun (_, constr, lv) -> (if String.contains constr '+' then [Lval lv] else []) @ address constr lv) outs
+        @ List.concat_map (fun (_, constr, e) -> e :: match e with Lval lv -> address constr lv | _ -> []) ins
+      in
+      let n = List.fold_left (fun acc e -> Names.join acc (names (lookup man) man.local e)) (Names.empty ()) inputs in
       let d = if Names.is_empty n then man.local else link man man.local (with_unknown n) in
       List.fold_left (fun d (_, _, lv) -> store man d lv (unknown_set ()) ~index:`Kill) d outs
     | _ -> man.local
