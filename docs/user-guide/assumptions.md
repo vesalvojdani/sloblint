@@ -83,10 +83,17 @@ _NB! This list is likely incomplete._
 
     This affects the `region` analysis.
 
-7.  A pointer rebuilt from a pointer difference, copied byte by byte out of shared memory, or printed as text and parsed back (`sprintf` with `%p`, then `sscanf`) is not followed.
+7.  A pointer is not followed if it is
 
-    The `base` analysis reads a pointer rebuilt from a difference or from bytes as unknown, and the `region` analysis gives no opinion on accesses through it.
-    A pointer passed through text is not seen: the block it points to may be taken as reachable only from the thread that allocated it.
+    - rebuilt from a pointer difference,
+    - copied out of shared memory in pieces smaller than a pointer through a character or `void` pointer (a hand-written `memcpy`),
+    - stored as an integer and read as a pointer, or the converse, where only a `void` pointer or a pointer to another structure type hides that the memory is used with two types, or
+    - printed as text and parsed back (`sprintf` with `%p`, then `sscanf`).
+
+    An address that is stored as an integer and converted back with a cast of the integer or of the pointer to it, a union or `memcpy` is followed.
+
+    The `base` analysis reads a pointer that is not followed as unknown, and the `region` analysis gives no opinion on accesses through it.
+    A block that is stored through such a pointer, or whose address leaves the thread in such a way, may be taken as reachable only from the thread that allocated it.
 
     This affects the `region` analysis.
 
@@ -99,6 +106,27 @@ _NB! This list is likely incomplete._
 9.  Raw bytes carry a pointer out of or into the program only through a buffer whose static type at the call can hold a pointer: the pointee of the argument's own type with casts stripped, and for a buffer the function writes also the pointee of the declared parameter type.
 
     A pointer copied into a character or `void` buffer and sent with `write`, or received with `read` into such a buffer and copied out, is not followed: the block it points to may be taken as reachable only from the thread that allocated it.
+
+    This affects the `region` analysis.
+
+10. Storing the address of an allocated block orders the accesses before the store.
+
+    A block is taken as reachable only from the thread that allocated it until its address is stored, whatever the memory order of the store.
+    [C11's N1570][n1570] at 7.17.3 gives this order only for a release store that an acquire load reads.
+    After a relaxed or an ordinary store the accesses before the store race with the accesses of a thread that reads the address, and these races are not reported.
+
+    This affects the `region` analysis.
+
+11. Every call is a call in the source code.
+
+    The function of the GCC attribute `cleanup` is called where the scope of the variable ends.
+    The frontend ignores the attribute, so that call is not analyzed: what the function writes, stores in a global or unlocks is missed.
+
+    This affects all analyses.
+
+12. An address moves only as a value.
+
+    An address that is rebuilt from the branches taken on its bits, or from array elements that its bits select, is not followed: the block it points to may be taken as reachable only from the thread that allocated it.
 
     This affects the `region` analysis.
 
