@@ -1,0 +1,22 @@
+--- tests/incremental/13-restart-write/12-race-weak-deps-change.c
++++ tests/incremental/13-restart-write/12-race-weak-deps-change.c
+@@ -5,9 +5,7 @@
+ pthread_mutex_t A = PTHREAD_MUTEX_INITIALIZER;
+ 
+ void *t_fun(void *arg) {
+-  pthread_mutex_lock(&A);
+-  g++; // NORACE
+-  pthread_mutex_unlock(&A);
++  g++; // RACE!
+   return NULL;
+ }
+ 
+@@ -15,7 +13,7 @@
+   pthread_t id;
+   pthread_create(&id, NULL, t_fun, NULL);
+   pthread_mutex_lock(&A);
+-  g++; // NORACE
++  g++; // RACE!
+   pthread_mutex_unlock(&A);
+   return 0;
+ }

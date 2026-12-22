@@ -2707,7 +2707,7 @@
             },
             "weak-deps": {
               "title": "solvers.td3.weak-deps",
-              "description": "Handling of weak dependencies from demand: 'none' - as normal dependencies, 'eager' - solve immediately, 'lazy' - solve at top level.",
+              "description": "Handling of weak dependencies from demand: 'none' - as normal dependencies, 'eager' - solve immediately, 'lazy' - solve at top level. Always 'none' with incremental.load or incremental.save, so also in server mode.",
               "type": "string",
               "enum": ["none", "eager", "lazy"],
               "default": "none"
