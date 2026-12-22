@@ -397,8 +397,13 @@ struct
             let two = Z.of_int 2 in
             match ID.to_excl_list c with
             | Some ([v], _) when ID.equal_to two b = `Eq ->
-              let k = if Z.equal (Z.abs (Z.rem v two)) Z.zero then Z.one else Z.zero in
-              ID.meet a' (ID.of_congruence ikind (k, two))
+              (* a % 2 is 0 for even a, 1 for positive odd a and -1 for negative odd a. *)
+              if Z.equal v Z.zero then
+                ID.meet a' (ID.of_congruence ikind (Z.one, two))
+              else if Z.equal v Z.one && GobOption.exists (Z.leq Z.zero) (ID.minimal a) then
+                ID.meet a' (ID.of_congruence ikind (Z.zero, two))
+              else
+                a'
             | _ -> a'
           else a'
         in
