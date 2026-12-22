@@ -591,6 +591,7 @@ struct
         false
     | (Int x, Int y) -> ID.leq x y
     | (Float x, Float y) -> FD.leq x y
+    | (Int x, Address _) when ID.is_bot x -> true (* no integer, e.g. from meeting a null pointer with the bottom address set in a struct set *)
     | (Int x, Address y) when ID.equal_to Z.zero x = `Eq && not (AD.is_not_null y) -> true
     | (Int _, Address y) when AD.may_be_unknown y -> true
     | (Address _, Int y) when ID.is_top_of (Cilfacade.ptrdiff_ikind ()) y -> true
