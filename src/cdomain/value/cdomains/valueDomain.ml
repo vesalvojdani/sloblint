@@ -401,7 +401,10 @@ struct
 
   exception CastError of string
 
-  let typ_eq t1 t2 = match typeSig t1, typeSig t2 with
+  let typ_eq t1 t2 =
+    (* Qualifiers do not matter for the object that an address leads to. *)
+    let type_sig = typeSigWithAttrs (List.filter (fun (Attr (name, _)) -> not (List.mem name ["const"; "pconst"; "volatile"; "restrict"]))) in
+    match type_sig t1, type_sig t2 with
     (* f() and f(void) are not the same (1. no args specified, 2. specified as no args), but we don't care for function pointer casts TODO why does CIL have type f(void) for function definitions f(){..}? *)
     | TSFun (r1, None, false, _), TSFun (r2, Some [], false, _)
     | TSFun (r1, Some [], false, _), TSFun (r2, None, false, _)
@@ -417,8 +420,26 @@ struct
       | TArray(t, Some exp, args) -> TArray(stripVarLenArr t, None, args)
       | t -> t
     in
+    (* The type of the object at an offset. A field gives the type of the steps after it, also if it is not a member of the type before it.
+       This is the case for private data that is stored in an array member of another type.
+       An index into a struct counts structs of this type, as in an array on the heap. *)
+    let rec type_of ~base o =
+      match o, Cil.unrollType base with
+      | `Field ((f: fieldinfo), o), _ -> type_of ~base:f.ftype o
+      | `Index (_, o), TArray (t, _, _) -> type_of ~base:t o
+      | `Index (_, o), (TComp _ as t) -> type_of ~base:t o
+      | _, _ -> Addr.Offs.type_of ~base o
+    in
+    (* Whether the last step of an offset leads to the start of the object before it: the first member of a struct, or the first element of an array. *)
+    let rec is_last_step_zero = function
+      | `Field (_, `NoOffset)
+      | `Index (_, `NoOffset) as o -> Addr.Offs.cmp_zero_offset o = `MustZero
+      | `Field (_, o)
+      | `Index (_, o) -> is_last_step_zero o
+      | `NoOffset -> false
+    in
     let rec adjust_offs v o d =
-      let ta = try Addr.Offs.type_of ~base:v.vtype o with Offset.Type_of_error (t,s) -> raise (CastError s) in
+      let ta = try type_of ~base:v.vtype o with Offset.Type_of_error (t,s) -> raise (CastError s) in
       let info = GobPretty.sprintf "Ptr-Cast %a from %a to %a" Addr.pretty (Addr.Addr (v,o)) d_type ta d_type t in
       if M.tracing then M.tracel "casta" "%s" info; (* TODO: inline info? *)
       let err s = raise (CastError (s ^ " (" ^ info ^ ")")) in
@@ -431,7 +452,7 @@ struct
         if M.tracing then M.tracel "casta" "cast to bigger size";
         if d = Some false then err "Ptr-cast to type of incompatible size!" else
         if o = `NoOffset then err "Ptr-cast to outer type, but no offset to remove."
-        else if Addr.Offs.cmp_zero_offset o = `MustZero then adjust_offs v (Addr.Offs.remove_offset o) (Some true)
+        else if is_last_step_zero o then adjust_offs v (Addr.Offs.remove_offset o) (Some true)
         else err "Ptr-cast to outer type, but possibly from non-zero offset."
       | _ -> (* cast to smaller/inner type *)
         if M.tracing then M.tracel "casta" "cast to smaller size";
