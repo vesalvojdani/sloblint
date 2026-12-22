@@ -385,9 +385,11 @@ struct
             | _, _ ->
               (* The identity a/b * b + c == a solves to:
                *      a == (a / b) * b + c
-               *      b == (a - c) / (a / b). *)
-              let a_identity = ID.meet a_sign (ID.add (ID.mul (ID.div a b) b) c) in
-              let b_identity = ID.div (ID.sub a c) (ID.div a b) in
+               *      b == (a - c) / (a / b), if a / b != 0.
+               * If a / b == 0, then the identity holds for any b, e.g. 8 % b == 8 for any b > 8. *)
+              let q = ID.div a b in
+              let a_identity = ID.meet a_sign (ID.add (ID.mul q b) c) in
+              let b_identity = if ID.to_bool q = Some true then ID.div (ID.sub a c) q else b in
               a_identity, b_identity
           with IntDomain.ArithmeticOnIntegerBot _ -> raise Analyses.Deadcode
         in
