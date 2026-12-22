@@ -83,7 +83,11 @@ module WP =
           HM.replace called y ();
           let tmp = eq y (eval l x) (side l) in
           HM.remove called y;
-          if HM.mem rho y then (HM.remove l y; solve y Widen; HM.find rho y)
+          if HM.mem rho y then (
+            HM.clear l; (* [y] became a widening point during its own [eq]: values cached meanwhile may have been computed with the old value of [y] in [rho]. *)
+            solve y Widen;
+            HM.find rho y
+          )
           else (HM.replace l y tmp; tmp)
         )
       and eval l x y =

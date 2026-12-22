@@ -447,7 +447,11 @@ module Base =
             eq y (eval l x) (side ~x) (demand l x)
           in
           HM.remove called y;
-          if HM.mem wpoint_gas y then (HM.remove l y; solve y Widen; HM.find rho y)
+          if HM.mem wpoint_gas y then (
+            HM.clear l; (* [y] became a widening point during its own [eq]: values cached meanwhile may have been computed with the old value of [y] in [rho]. *)
+            solve y Widen;
+            HM.find rho y
+          )
           else (if cache then HM.replace l y eqd; eqd)
         )
       and eval l x y =
