@@ -1,9 +1,9 @@
 A va_list points to the arguments of the call, which no invariant may name:
 
-  $ goblint --enable witness.yaml.enabled --set witness.yaml.invariant-types '["location_invariant"]' --enable ana.int.interval 80-va-list-invariant.c
-  [Info][Assumption] va_arg reads one of the arguments passed in place of "...", at a type of the same kind (integer or pointer, floating-point, structure or union) (80-va-list-invariant.c:9:12-9:35)
-  [Info][Assumption] va_arg reads one of the arguments passed in place of "...", at a type of the same kind (integer or pointer, floating-point, structure or union) (80-va-list-invariant.c:10:12-10:35)
-  [Info][Assumption] va_arg reads one of the arguments passed in place of "...", at a type of the same kind (integer or pointer, floating-point, structure or union) (80-va-list-invariant.c:19:7-19:25)
+  $ goblint --enable witness.yaml.enabled --set witness.yaml.invariant-types '["location_invariant"]' --enable ana.int.interval 85-va-list-invariant.c
+  [Info][Assumption] va_arg reads one of the arguments passed in place of "...", at a type of the same kind (integer or pointer, floating-point, structure or union) (85-va-list-invariant.c:9:12-9:35)
+  [Info][Assumption] va_arg reads one of the arguments passed in place of "...", at a type of the same kind (integer or pointer, floating-point, structure or union) (85-va-list-invariant.c:10:12-10:35)
+  [Info][Assumption] va_arg reads one of the arguments passed in place of "...", at a type of the same kind (integer or pointer, floating-point, structure or union) (85-va-list-invariant.c:19:7-19:25)
   [Info][Deadcode] Logical lines of code (LLoC) summary:
     live: 17
     dead: 0
@@ -20,7 +20,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 8
           column: 2
           function: sum
@@ -29,7 +29,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 9
           column: 3
           function: sum
@@ -38,7 +38,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 10
           column: 3
           function: sum
@@ -47,7 +47,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 10
           column: 3
           function: sum
@@ -56,7 +56,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 10
           column: 3
           function: sum
@@ -65,7 +65,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 11
           column: 2
           function: sum
@@ -74,7 +74,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 11
           column: 2
           function: sum
@@ -83,7 +83,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 11
           column: 2
           function: sum
@@ -92,7 +92,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 11
           column: 2
           function: sum
@@ -101,7 +101,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 11
           column: 2
           function: sum
@@ -110,7 +110,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 12
           column: 3
           function: sum
@@ -119,7 +119,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 12
           column: 3
           function: sum
@@ -128,7 +128,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 12
           column: 3
           function: sum
@@ -137,7 +137,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 12
           column: 3
           function: sum
@@ -146,7 +146,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 12
           column: 3
           function: sum
@@ -155,7 +155,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 17
           column: 2
           function: first
@@ -164,7 +164,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 18
           column: 3
           function: first
@@ -173,7 +173,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 19
           column: 3
           function: first
@@ -182,7 +182,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 20
           column: 2
           function: first
@@ -191,7 +191,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 20
           column: 2
           function: first
@@ -200,7 +200,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 20
           column: 2
           function: first
@@ -209,7 +209,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 21
           column: 3
           function: first
@@ -218,7 +218,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 21
           column: 3
           function: first
@@ -227,7 +227,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 21
           column: 3
           function: first
@@ -236,7 +236,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 26
           column: 3
           function: main
@@ -245,7 +245,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 26
           column: 3
           function: main
@@ -254,7 +254,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 27
           column: 3
           function: main
@@ -263,7 +263,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 27
           column: 3
           function: main
@@ -272,7 +272,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 27
           column: 3
           function: main
@@ -281,7 +281,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 27
           column: 3
           function: main
@@ -290,7 +290,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 28
           column: 3
           function: main
@@ -299,7 +299,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 28
           column: 3
           function: main
@@ -308,7 +308,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 28
           column: 3
           function: main
@@ -317,7 +317,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 28
           column: 3
           function: main
@@ -326,7 +326,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 28
           column: 3
           function: main
@@ -335,7 +335,7 @@ A va_list points to the arguments of the call, which no invariant may name:
     - invariant:
         type: location_invariant
         location:
-          file_name: 80-va-list-invariant.c
+          file_name: 85-va-list-invariant.c
           line: 28
           column: 3
           function: main
