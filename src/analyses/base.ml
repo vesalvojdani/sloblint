@@ -2631,6 +2631,7 @@ struct
         let dest_typ = get_type dst_lval in
         let dest_a = eval_lv ~man st dst_lval in
         let fallback () = set ~man st dest_a dest_typ (MutexAttr (ValueDomain.MutexAttr.top ())) in
+        assign_unknown_ret_lv @@
         match eval_rv ~man st mtyp with
         | Int x ->
           Option.map_default_delayed (fun z ->
