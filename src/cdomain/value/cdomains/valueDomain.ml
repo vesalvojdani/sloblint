@@ -477,6 +477,25 @@ struct
       | x -> x (* TODO we should also keep track of the type here *)
     in
     let a' = AD.map one_addr a in
+    (* A pointer to a character type may access all bytes of the object that it is made from (C11 6.3.2.3p7).
+       Pointer arithmetic changes the last index of an address, so the address of the first member would confine the pointer to this member.
+       Therefore the address of an object that is not just a character array is kept beside it. *)
+    let has_other_members = function
+      | Addr.Addr (v, o) ->
+        begin match Addr.Offs.type_of ~base:v.vtype o with
+          | TComp _ -> true
+          | TArray (elem, _, _) -> not (Cilfacade.isCharType elem)
+          | _
+          | exception Offset.Type_of_error _ -> false
+        end
+      | _ -> false
+    in
+    let a' =
+      if Cilfacade.isCharType t then
+        AD.fold (fun addr acc -> if has_other_members addr then AD.add addr acc else acc) a a'
+      else
+        a'
+    in
     if M.tracing then M.tracel "cast" "cast_addr %a to %a is %a!" AD.pretty a d_type t AD.pretty a';
     a'
 
