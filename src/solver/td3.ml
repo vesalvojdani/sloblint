@@ -256,7 +256,18 @@ module Base =
 
       let narrow_reuse = GobConfig.get_bool "solvers.td3.narrow-reuse" in
       let remove_wpoint = GobConfig.get_bool "solvers.td3.remove-wpoint" in
-      let weak_deps_handling = GobConfig.get_string "solvers.td3.weak-deps" in
+      (* dep is only needed for some incremental pruning. *)
+      let collect_dep = GobConfig.get_bool "incremental.load" || GobConfig.get_bool "incremental.save" in
+      let weak_deps_handling =
+        let handling = GobConfig.get_string "solvers.td3.weak-deps" in
+        if collect_dep && handling <> "none" then (
+          (* Incremental loading finds what a change influences and what is reachable via normal dependencies only. *)
+          Logs.warn "solvers.td3.weak-deps is ignored with incremental.load or incremental.save";
+          "none"
+        )
+        else
+          handling
+      in
 
       let side_dep = data.side_dep in
       let side_infl = data.side_infl in
@@ -278,8 +289,6 @@ module Base =
       let var_messages = data.var_messages in
       let rho_write = data.rho_write in
 
-      (* dep is only needed for some incremental pruning. *)
-      let collect_dep = GobConfig.get_bool "incremental.load" || GobConfig.get_bool "incremental.save" in
       let dep = data.dep in
       let weak_dep = data.weak_dep in
 

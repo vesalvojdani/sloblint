@@ -1,0 +1,7 @@
+{
+  "solvers": {
+    "td3": {
+      "weak-deps": "eager"
+    }
+  }
+}
