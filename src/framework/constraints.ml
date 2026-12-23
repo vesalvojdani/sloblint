@@ -547,6 +547,44 @@ struct
           mark_node obsolete_ret f (Function f)
       ) part_changed_funs;
 
+    (* The right-hand side of a call that may invalidate all global variables goes over the list of these variables (see {!LibraryDesc.InvalidateGlobals}).
+       No unknown stands for this list, so after a global variable is added, such calls have to be evaluated again, also in unchanged functions and in the unchanged part of changed ones. *)
+    let is_new_global = function
+      | {def = Some (Var v); _} -> v.vstorage <> Static (* others are not invalidated *)
+      | _ -> false
+    in
+    if List.exists is_new_global c.added || List.exists (fun {current; _} -> is_new_global current) c.changed then (
+      let rec may_invalidate_globals args = function
+        | Lval (Var f, NoOffset) | AddrOf (Var f, NoOffset) when isFunctionType f.vtype ->
+          LibraryFunctions.is_special f && (
+            let desc = LibraryFunctions.find ~nowarn:true f in
+            List.mem LibraryDesc.InvalidateGlobals desc.attrs || (
+              (* functions that the library function calls or starts as a thread *)
+              match desc.special args with
+              | Once {init_routine; _} -> may_invalidate_globals [] init_routine
+              | _ -> List.exists (may_invalidate_globals []) (LibraryDesc.Accesses.find desc.accs ~kind:Spawn args)
+              | exception LibraryDsl.Expected _ -> false (* call with wrong arguments *)
+            )
+          )
+        | CastE (_, _, e) -> may_invalidate_globals args e
+        | Const _ -> false (* null pointer, SIG_IGN *)
+        | _ -> true (* function pointer *)
+      in
+      let mark_calls f =
+        List.iter (fun s ->
+            match s.skind with
+            | Instr is when List.exists (function Call (_, e, args, _, _) -> may_invalidate_globals args e | _ -> false) is ->
+              mark_node obsolete_prim f (Statement s) (* The node before the call: destabilizing it lets the nodes after it be evaluated again. *)
+            | _ -> ()
+          ) f.sallstmts
+      in
+      List.iter (function
+          | ({old = {def = Some (Fun f); _}; _}: unchanged_global) -> mark_calls f
+          | _ -> ()
+        ) c.unchanged;
+      List.iter (fun (f, _, _) -> mark_calls f) part_changed_funs
+    );
+
     let obsolete = Seq.append (HM.to_seq_keys obsolete_entry) (HM.to_seq_keys obsolete_prim) |> List.of_seq in
     let reluctant = HM.to_seq_keys obsolete_ret |> List.of_seq in
 

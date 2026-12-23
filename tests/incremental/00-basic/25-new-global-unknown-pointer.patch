@@ -1,0 +1,18 @@
+--- tests/incremental/00-basic/25-new-global-unknown-pointer.c
++++ tests/incremental/00-basic/25-new-global-unknown-pointer.c
+@@ -2,6 +2,7 @@
+ #include <pthread.h>
+ #include <goblint.h>
+ 
++int h = 1;
+ extern void unknown(void); // may write all globals that are not static
+ void (*fp)(void) = unknown;
+ 
+@@ -11,6 +12,7 @@
+ }
+ 
+ void check(void) {
++  __goblint_check(h == 1); // UNKNOWN!
+ }
+ 
+ int main(void) {
