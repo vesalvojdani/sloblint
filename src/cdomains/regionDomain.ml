@@ -370,12 +370,13 @@ struct
   (** Tracked scalar [x] changed arbitrarily: cut every index mentioning it. *)
   let kill x d = if mentions x d then map_sets (Names.kill x) d else d
 
-  (** Tracked scalar [x] assigned [rval]: [x = x ± c] rewrites indices, [x = x] keeps, anything else kills. *)
+  (** Tracked scalar [x] assigned [rval]: [x = x ± c] rewrites indices, [x = x] keeps, anything else kills. For a
+      floating-point [x] the sum is rounded and [x ∓ c] need not be the old value. *)
   let index_assigned x rval d =
     match rval with
     | _ when not (mentions x d) -> d
     | Lval (Var y, NoOffset) when V.equal x y -> d
-    | BinOp ((PlusA | MinusA) as op, Lval (Var y, NoOffset), (Const _ as c), t) when V.equal x y ->
+    | BinOp ((PlusA | MinusA) as op, Lval (Var y, NoOffset), (Const _ as c), t) when V.equal x y && isIntegralType x.vtype ->
       let inv = match op with PlusA -> MinusA | _ -> PlusA in
       map_sets (Names.replace x (BinOp (inv, Lval (Var y, NoOffset), c, t))) d
     | _ -> kill x d
