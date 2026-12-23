@@ -341,8 +341,12 @@ struct
     | BinOp ((Lt | Gt | Le | Ge | Eq | Ne | LAnd | LOr | MinusPP), _, _, _) -> Names.empty ()
     | BinOp ((PlusPI | IndexPI | MinusPI), p, i, _) ->
       let n = names l d p in
-      if is_byte_type (pointee (Cilfacade.typeOf p)) then cut_closed l Name.to_var n
-      else cut_closed l (fun n -> if Name.is_symbolic n then Name.cut_last_index n else Name.to_var n) n
+      let typ = pointee (Cilfacade.typeOf p) in
+      if is_byte_type typ then cut_closed l Name.to_var n
+      else
+        (* [p] may point to a struct by a cast from its first member: the step leaves the struct, not the member *)
+        let cut n = let n = Name.deref ~typ n in if Name.is_symbolic n then Name.cut_last_index n else Name.to_var n in
+        cut_closed l cut n
     | BinOp (_, a, b, _) ->
       (* integer arithmetic and bit operations: an address moved as an integer may land anywhere in its variable *)
       cut_closed l Name.to_var (Names.join (names l d a) (names l d b))
