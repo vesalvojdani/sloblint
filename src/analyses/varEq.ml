@@ -99,7 +99,7 @@ struct
     | Real _
     | Imag _
     | AddrOfLabel _ -> false
-    | Const _ -> true
+    | Const _ -> not (CilType.Exp.equal x MyCFG.unknown_exp) (* two unknown values are not necessarily equal *)
     | AddrOf  (Var v2,_)
     | StartOf (Var v2,_)
     | Lval    (Var v2,_) -> true
