@@ -1,0 +1,10 @@
+--- tests/incremental/05-method-rename/07-rename_after_caller_change.c
++++ tests/incremental/05-method-rename/07-rename_after_caller_change.c
+@@ -7,6 +7,7 @@
+ 
+ void *worker(void *arg) {
+   foo();
++  foo();
+   return NULL;
+ }
+ 

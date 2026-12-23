@@ -1,0 +1,18 @@
+--- tests/incremental/05-method-rename/07-rename_after_caller_change.c
++++ tests/incremental/05-method-rename/07-rename_after_caller_change.c
+@@ -2,12 +2,12 @@
+ // CRAM
+ int glob;
+ 
+-void foo(void) {
++void bar(void) {
+ }
+ 
+ void *worker(void *arg) {
+-  foo();
+-  foo();
++  bar();
++  bar();
+   return NULL;
+ }
+ 
