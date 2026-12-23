@@ -78,7 +78,16 @@ struct
       (* mutex is unlocked while waiting but relocked when returns *)
       (* emit unlock-lock events for privatization *)
       let ms = eval_exp_addr (Analyses.ask_of_man man) m_arg in
+      let held = man.ask MustLockset in
       Queries.AD.iter (fun m ->
+          (* Lock the mutex with the offset with which it was held before. *)
+          let m = match m with
+            | Addr mv when not (LockDomain.MustLockset.is_all held) ->
+              LockDomain.MustLockset.fold (fun ml acc ->
+                  if LockDomain.MustLock.semantic_equal_mval ml mv = Some true then Addr.Addr (LockDomain.MustLock.to_mval ml) else acc
+                ) held m
+            | _ -> m
+          in
           (* unlock-lock each possible mutex as a split to be dependent *)
           (* otherwise may-point-to {a, b} might unlock a, but relock b *)
           man.split () [Events.Unlock m; Events.Lock (m, true)];

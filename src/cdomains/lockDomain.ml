@@ -12,18 +12,6 @@ module MustLock =
 struct
   include MvalZ
 
-  let semantic_equal_mval ((v, o): t) ((v', o'): Mval.t): bool option =
-    if CilType.Varinfo.equal v v' then (
-      let index1 = Cilfacade.bytesOffsetOnly v.vtype (Offset.Z.to_cil o) in (* TODO: better way to compute this? as Z.t not int *)
-      let index2: IndexDomain.t = ValueDomain.Offs.to_index ~typ:v.vtype o' in
-      match IndexDomain.equal_to (Z.of_int index1) index2 with
-      | `Eq -> Some true
-      | `Neq -> Some false
-      | `Top -> None
-    )
-    else
-      Some false
-
   let of_var v: t = (v, `NoOffset)
 
   let of_mval ((v, o): Mval.t): t =
@@ -36,6 +24,68 @@ struct
 
   let to_mval ((v, o): t): Mval.t =
     (v, Offset.Poly.map_indices IndexDomain.of_int o)
+
+  (** Whether the size of the objects that the indices in an offset count follows from the type [t] of the object it starts from.
+      It does not for an allocated block or for an index that was added to a pointer to a struct as a [char] pointer:
+      there it depends on the type of the pointer. *)
+  let rec has_known_index_sizes (t: GoblintCil.typ) (o: ValueDomain.Offs.t) =
+    match o with
+    | `NoOffset -> true
+    | `Field (f, o) -> has_known_index_sizes f.ftype o
+    | `Index (_, o) ->
+      match GoblintCil.unrollType t with
+      | TArray (t, _, _) ->
+        let is_member =
+          match o, GoblintCil.unrollType t with
+          | `Field (f, _), TComp (c, _) -> CilType.Compinfo.equal f.fcomp c
+          | `Field _, _ -> false
+          | _, _ -> true
+        in
+        is_member && has_known_index_sizes t o
+      | _ -> false
+
+  (** Whether the lock is at the address [mv], [None] if this is not known.
+
+      A lock and an address with different offsets may be the same:
+      [s] and [s.a.m] if [a] is the first member of [s] and [m] is the first member of [a], or two members of a union.
+      Different constant indices are assumed to stand for different elements also if the size of the elements is not known. *)
+  let semantic_equal_mval (ml: t) (mv: Mval.t): bool option =
+    let element t =
+      match GoblintCil.unrollType t with
+      | TArray (t, _, _) -> t
+      | t -> t
+    in
+    let is_const p i = GobOption.exists p (IndexDomain.to_int i) in
+    let is_zero = is_const (Z.equal Z.zero) in
+    let is_positive = is_const (fun i -> Z.compare i Z.zero > 0) in
+    (* Compare the offset [o] from an object of type [t] with the offset [o'] from an object of type [t'] at the same address. *)
+    let rec equal t (o: ValueDomain.Offs.t) t' (o': ValueDomain.Offs.t) =
+      match o, o' with
+      | `Field (f, o), `Field (f', o') when CilType.Fieldinfo.equal f f' -> equal f.ftype o f.ftype o'
+      | _, _ when has_known_index_sizes t o && has_known_index_sizes t' o' ->
+        begin try ValueDomain.Offs.semantic_equal ~typ1:t o ~typ2:t' o'
+          with GoblintCil.SizeOfError _ -> None
+        end
+      (* different elements *)
+      | `Index (i, _), `Index (i', _) when is_const (fun i -> is_const (fun i' -> not (Z.equal i i')) i') i -> Some false
+      | `Index (i, `Field (f, _)), `Field (f', _)
+      | `Field (f', _), `Index (i, `Field (f, _)) when is_positive i && CilType.Compinfo.equal f.fcomp f'.fcomp -> Some false
+      | `Index (i, _), `NoOffset
+      | `NoOffset, `Index (i, _) when is_positive i -> Some false
+      (* the first element *)
+      | `Index (i, o), _ when is_zero i -> equal (element t) o t' o'
+      | _, `Index (i', o') when is_zero i' -> equal t o (element t') o'
+      (* the same element if both indices count objects of the same type *)
+      | `Index (i, `NoOffset), `Index (i', `NoOffset) when is_const (fun _ -> is_const (fun _ -> true) i') i -> Some true
+      | `Index (i, (`Field (f, _) as o)), `Index (i', (`Field (f', _) as o')) when is_const (fun _ -> is_const (fun _ -> true) i') i && CilType.Compinfo.equal f.fcomp f'.fcomp -> equal (element t) o (element t') o'
+      | _, _ -> None
+    in
+    let (v, o) = to_mval ml in
+    let (v', o') = mv in
+    if CilType.Varinfo.equal v v' then
+      equal v.vtype o v'.vtype o'
+    else
+      Some false
 end
 
 module MustLockset =
@@ -44,6 +94,13 @@ struct
 
   let all (): t = `Top
   let is_all (set: t) = set = `Top
+
+  (** Remove every lock that may be at the address [mv]. *)
+  let remove_mval (mv: Mval.t) (set: t) =
+    if is_all set then
+      set
+    else
+      filter (fun ml -> MustLock.semantic_equal_mval ml mv = Some false) set
 end
 
 (* true means exclusive lock and false represents reader lock*)
@@ -83,14 +140,6 @@ struct
     else
       set
 
-  let remove_mval_rw ((mv, rw): MvalRW.t) (set: t) =
-    if Addr.Mval.is_definite mv then
-      remove (MustLock.of_mval mv, rw) set
-    else
-      filter (fun (ml, _) ->
-          MustLock.semantic_equal_mval ml mv = Some false
-        ) set
-
   let mem_mval (mv: Mval.t) (set: t) =
     if Mval.is_definite mv then (
       let ml = MustLock.of_mval mv in
@@ -99,11 +148,26 @@ struct
     else
       false
 
-  let remove_mval (mv: Mval.t) set =
-    remove_mval_rw (mv, true) (remove_mval_rw (mv, false) set)
-
   let all (): t = `Top
   let is_all (set: t) = set = `Top
+
+  (** A lock in the set that is definitely at the address [mv], the one with the same offset if there is one. *)
+  let find_mval (mv: Mval.t) (set: t): Mval.t option =
+    if mem_mval mv set then
+      Some mv
+    else if is_all set then
+      None
+    else
+      fold (fun (ml, _) acc ->
+          if MustLock.semantic_equal_mval ml mv = Some true then Some (MustLock.to_mval ml) else acc
+        ) set None
+
+  (** Remove every lock that may be at the address [mv]. *)
+  let remove_mval (mv: Mval.t) (set: t) =
+    if is_all set then
+      set
+    else
+      filter (fun (ml, _) -> MustLock.semantic_equal_mval ml mv = Some false) set
 
   let to_must_lockset (ls: t): MustLockset.t =
     let f (ml, _) set = MustLockset.add ml set in
@@ -148,17 +212,18 @@ module MustMultiplicity = struct
       (add v (current - 1) x, current - 1 = 0) (* TODO: remove if 0? *)
 
   let decrement mv m =
-    if Addr.Mval.is_definite mv then
+    let may_be_at ml = MustLock.semantic_equal_mval ml mv <> Some false in
+    if Addr.Mval.is_definite mv && not (exists (fun ml _ -> may_be_at ml) m) then
       decrement (MustLock.of_mval mv) m
     else
       (* TODO: non-definite should also decrement (to 0)? *)
       fold (fun ml _ (m, rmed) ->
-          if MustLock.semantic_equal_mval ml mv = Some false then
-            (m, rmed)
-          else (
+          if may_be_at ml then (
             let (m', rmed') = decrement ml m in
             (m', rmed || rmed')
           )
+          else
+            (m, rmed)
         ) m (m, false)
 end
 

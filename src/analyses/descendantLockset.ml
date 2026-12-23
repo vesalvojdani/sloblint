@@ -80,8 +80,8 @@ module Spec = struct
       threadspawn_compute_local_contribution man tid must_ancestor_descendants
     | _ -> man.local
 
-  let unlock man lock =
-    D.map (Lockset.remove lock) man.local
+  let unlock man mv =
+    D.map (Lockset.remove_mval mv) man.local
 
   let unknown_unlock man =
     D.map (fun _ -> Lockset.empty ()) man.local
@@ -89,10 +89,9 @@ module Spec = struct
   let event man e _ =
     match e with
     | Events.Unlock addr ->
-      let lock_opt = LockDomain.MustLock.of_addr addr in
-      (match lock_opt with
-       | Some lock -> unlock man lock
-       | None -> unknown_unlock man)
+      (match addr with
+       | Addr mv -> unlock man mv
+       | _ -> unknown_unlock man)
     | _ -> man.local
 
   module A = struct
