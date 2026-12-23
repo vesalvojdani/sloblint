@@ -746,11 +746,20 @@ struct
   let name () = "W"
 end
 
+(** Sets of globals. *)
+module VS = SetDomain.Make (CilType.Varinfo)
+
 module type ClusterArg = functor (RD: RelationDomain.RD) ->
 sig
   module LRD: Lattice.S
 
   module Cluster: Printable.S
+
+  val clustered: bool
+  (** Whether [LRD.t] has a relation per cluster. If not, a join of relations already forgets the globals that only one of them has. *)
+
+  val globals: LRD.t -> VS.t
+  (** Globals of all clusters. *)
 
   val keep_only_protected_globals: Q.ask -> LockDomain.MustLock.t -> LRD.t -> LRD.t
   val keep_global: varinfo -> LRD.t -> LRD.t
@@ -773,6 +782,9 @@ struct
   open CommonPerMutex(RD)
   module LRD = RD
   module Cluster = Printable.Unit
+
+  let clustered = false
+  let globals _ = VS.empty ()
 
   let keep_only_protected_globals = keep_only_protected_globals
 
@@ -863,13 +875,16 @@ module DownwardClosedCluster (ClusteringArg: ClusteringArg) =  functor (RD: Rela
 struct
   open CommonPerMutex(RD)
 
-  module VS = SetDomain.Make (CilType.Varinfo)
   module LRD = MapDomain.MapBot (VS) (RD)
 
   module Cluster = VS
 
+  let clustered = true
+
+  let globals octs = LRD.fold (fun gs _ -> VS.union gs) octs (VS.empty ())
+
   let keep_only_protected_globals ask m octs =
-    (* normal (strong) mapping: contains only still fully protected *)
+    (* contains only still fully protected *)
     (* must filter by protection to avoid later meeting with non-protecting *)
     LRD.filter (fun gs _ ->
         VS.for_all (is_protected_by ask m) gs
@@ -877,7 +892,6 @@ struct
 
   let keep_global g octs =
     let g_var = V.global g in
-    (* normal (strong) mapping: contains only still fully protected *)
     let g' = VS.singleton g in
     (* If there is no map entry yet which contains the global, default to top rather than bot *)
     (* Happens e.g. in 46/86 because of escape *)
@@ -935,84 +949,47 @@ end
 module ArbitraryCluster (ClusteringArg: ClusteringArg): ClusterArg = functor (RD: RelationDomain.RD) ->
 struct
   module DCCluster = (DownwardClosedCluster(ClusteringArg))(RD)
+  include DCCluster
 
   open CommonPerMutex(RD)
 
-  module VS = DCCluster.VS
-  module LRD1 = DCCluster.LRD
-  module LRD = Lattice.Prod (LRD1) (LRD1) (* second component is only used between keep_* and lock for additional weak mapping *)
-
-  module Cluster = DCCluster.Cluster
-
-  let name = ClusteringArg.name
-
-  let filter_map' f m =
-    LRD1.fold (fun k v acc ->
-        match f k v with
-        | Some (k', v') ->
-          LRD1.add k' (RD.join (LRD1.find k' acc) v') acc
-        | None ->
+  (** Restrict the clusters to the globals that satisfy [p], and join the relations of clusters that become equal. *)
+  let restrict p octs =
+    LRD.fold (fun gs oct acc ->
+        let gs' = VS.filter p gs in
+        if VS.is_empty gs' then
           acc
-      ) m (LRD1.empty ())
+        else (
+          let oct' = RD.keep_vars oct (List.map V.global (VS.elements gs')) in
+          LRD.add gs' (RD.join (LRD.find gs' acc) oct') acc
+        )
+      ) octs (LRD.empty ())
 
-  let keep_only_protected_globals ask m (octs, _) =
-    let lad = DCCluster.keep_only_protected_globals ask m octs in
-    let lad_weak =
-      (* backup (weak) mapping: contains any still intersecting with protected, needed for decreasing protecting locksets *)
-      filter_map' (fun gs oct ->
-          (* must filter by protection to avoid later meeting with non-protecting *)
-          let gs' = VS.filter (is_protected_by ask m) gs in
-          if VS.is_empty gs' then
-            None
-          else
-            (* must restrict cluster down to protected (join) *)
-            Some (gs', keep_only_protected_globals ask m oct)
-        ) octs
-    in
-    (lad, lad_weak)
+  (* A cluster can have globals that are not protected by m: the initial values are published before the protecting locksets are known, *)
+  (* and the locksets decrease during the analysis. The smaller clusters are not there, unlike for DownwardClosedCluster, so restrict the larger ones. *)
+  let keep_only_protected_globals ask m octs =
+    restrict (is_protected_by ask m) octs
 
-  let keep_global g (octs, _) =
-    let g_var = V.global g in
-    let lad = DCCluster.keep_global g octs in
-    let lad_weak =
-      (* backup (weak) mapping: contains any still intersecting with protected, needed for decreasing protecting locksets *)
-      filter_map' (fun gs oct ->
-          (* must filter by protection to avoid later meeting with non-protecting *)
-          if VS.mem g gs then
-            (* must restrict cluster down to m_g (join) *)
-            Some (VS.singleton g, RD.keep_vars oct [g_var])
-          else
-            None
-        ) octs
-    in
-    (lad, lad_weak)
+  let keep_global g octs =
+    let octs' = restrict (CilType.Varinfo.equal g) octs in
+    if LRD.is_empty octs' then
+      DCCluster.keep_global g octs (* defaults to top *)
+    else
+      octs'
 
-  let lock oct (local_m, _) (get_m, get_m') =
-    if M.tracing then M.traceli "relationpriv" "cluster lock: local=%a" LRD1.pretty local_m;
+  let lock oct local_m get_m =
+    let joined = LRD.join local_m get_m in
+    (* Every unlock publishes the clusters that are generated from all protected globals (see complete_side), so only these have all contributions. *)
+    (* Others come from restrict. *)
     let r =
-      let locked = DCCluster.lock_get_m oct local_m get_m in
-      if RD.is_bot_env locked then (
-        let locked' = DCCluster.lock_get_m oct local_m get_m' in
-        if RD.is_bot_env locked' then
-          raise Deadcode
-        else
-          locked'
-      )
-      else
-        locked
+      ClusteringArg.generate (VS.elements (globals joined))
+      |> List.filter_map (fun gs -> LRD.find_opt (VS.of_list gs) joined)
+      |> List.fold_left RD.meet oct
     in
-    if M.tracing then M.traceu "relationpriv" "-> %a" RD.pretty r;
-    r
-
-  let unlock w oct_side =
-    let lad, clusters = DCCluster.unlock w oct_side in
-    ((lad, LRD1.bot ()), clusters)
-
-  let update_local w (local_m, _) (side, _) =
-    (DCCluster.update_local w local_m side, LRD1.bot ())
-
-  let filter_clusters f (lad,lad') =
-    (LRD1.filter (fun gs _ -> f gs) lad, LRD1.filter (fun gs _ -> f gs) lad')
+    if RD.is_bot_env r then
+      raise Deadcode
+    else
+      r
 end
 
 (** Per-mutex meet with TIDs. *)
@@ -1043,6 +1020,20 @@ struct
       ) v (LRD.bot ())
 
   type relation_components_t =  RelationDomain.RelComponents (RD) (D).t
+
+  (** Restrict the relation published at an unlock of [m] to the globals that all unlocks of [m] publish: the protected ones with an initial value.
+      A lock of [m] can use a cluster only if every unlock that writes one of its globals publishes it. But [rel] can lack protected globals,
+      e.g. because [m] was held when the program became multithreaded, so add them. Nothing is known about them here.
+      Local variables that escape after the initial values are published are in no cluster, so a lock says nothing about them. *)
+  let complete_side (ask: Q.ask) getg m rel =
+    if Cluster.clustered then (
+      let initial = GMutex.fold (fun _ v -> VS.union (Cluster.globals v)) (G.mutex @@ getg V.mutex_inits) (VS.empty ()) in
+      let is_protected g = ask.f (Q.MustBeProtectedBy {mutex = m; global = g; kind = Write; protection = Strong}) in
+      let vars = List.map AV.global (VS.elements (VS.filter is_protected initial)) in
+      RD.add_vars (RD.keep_vars rel vars) vars
+    )
+    else
+      rel
 
   let get_m_with_mutex_inits inits ask getg m =
     let get_m = get_relevant_writes ask m (G.mutex @@ getg (V.mutex m)) in
@@ -1202,6 +1193,7 @@ struct
         {rel = rel_local; priv = (w',lmust,l)}
       else
         let rel_side = keep_only_protected_globals ask m rel in
+        let rel_side = complete_side ask getg m rel_side in
         let rel_side, clusters = Cluster.unlock w rel_side in
         let digest = Digest.current ask in
         let sidev = GMutex.singleton digest rel_side in
