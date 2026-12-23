@@ -1,0 +1,24 @@
+--- tests/incremental/02-cfg-comparison/05-cast-anonymous-struct.c
++++ tests/incremental/02-cfg-comparison/05-cast-anonymous-struct.c
+@@ -1,11 +1,12 @@
+ #include <pthread.h>
+ #include <stdlib.h>
+ 
++struct { int x; } other; // changes the name that CIL gives to S
+ typedef struct { int a; } S; // only occurs in casts
+ void *p;
+ 
+ void set(void) {
+-  ((S *) p)->a = 1;
++  ((S *) p)->a = 4;
+ }
+ 
+ void *t_fun(void *arg) {
+@@ -18,6 +19,6 @@
+   p = malloc(sizeof(int));
+   set();
+   pthread_create(&id, NULL, t_fun, NULL);
+-  ((S *) p)->a = 3; // RACE!
++  ((S *) p)->a = 5; // RACE!
+   return 0;
+ }

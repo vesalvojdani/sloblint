@@ -86,7 +86,11 @@ let compareCfgs (module CfgOld : CfgForward) (module CfgNew : CfgForward) fun1 f
                 | None -> NH.replace same.node1to2 toNode1 toNode2; NH.replace same.node2to1 toNode2 toNode1; Queue.add (toNode1, toNode2) waitingList;
                   updatedRenameMapping
               end
-            else aux remSuc' updatedRenameMapping in
+            else
+              (* The assumptions of a failed comparison must not be kept. Renamings of anonymous types must, because CompareAST compares each pair of types only once. *)
+              let (locals, methods, glob_vars, _) = rename_mapping in
+              let (_, _, _, renames_on_success) = updatedRenameMapping in
+              aux remSuc' (locals, methods, glob_vars, renames_on_success) in
         aux outList2 rename_mapping in
       (* For a toNode1 from the list of successors of fromNode1, check whether it might have duplicate matches.
        * In that case declare toNode1 as differing node. Else, try finding a match in the list of successors

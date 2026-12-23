@@ -219,18 +219,14 @@ let eqF_check_contained_renames ~renameDetection f1 f2 oldMap newMap cfgs gc_old
       let var_glob_old = GlobalMap.fold extract_globs oldMap VarinfoMap.empty in
       let var_glob_new = GlobalMap.fold extract_globs newMap VarinfoMap.empty in
       let funDependenciesMatch, change_info, final_matches = VarinfoMap.fold (fun f_old_var f_new_var (acc, ci, fm) ->
-          let gc_old = VarinfoMap.find f_old_var var_glob_old in
-          let gc_new = VarinfoMap.find f_new_var var_glob_new in
-          if acc then
-            eqF_only_consider_exact_match gc_old gc_new ci fm oldMap newMap
-          else false, ci, fm
+          match VarinfoMap.find_opt f_old_var var_glob_old, VarinfoMap.find_opt f_new_var var_glob_new with
+          | Some gc_old, Some gc_new when acc -> eqF_only_consider_exact_match gc_old gc_new ci fm oldMap newMap
+          | _, _ -> false, ci, fm
         ) function_dependencies (true, change_info, final_matches) in
       let globalDependenciesMatch, change_info, final_matches = VarinfoMap.fold (fun old_var new_var (acc, ci, fm) ->
-          let glob_old = VarinfoMap.find old_var var_glob_old in
-          let glob_new = VarinfoMap.find new_var var_glob_new in
-          if acc then
-            compare_varinfo_exact old_var glob_old oldMap new_var glob_new newMap ci fm
-          else false, ci, fm
+          match VarinfoMap.find_opt old_var var_glob_old, VarinfoMap.find_opt new_var var_glob_new with
+          | Some glob_old, Some glob_new when acc -> compare_varinfo_exact old_var glob_old oldMap new_var glob_new newMap ci fm
+          | _, _ -> false, ci, fm
         ) global_var_dependencies (true, change_info, final_matches) in
       funDependenciesMatch && globalDependenciesMatch, change_info, final_matches
     else
@@ -245,7 +241,10 @@ let eqF_check_contained_renames ~renameDetection f1 f2 oldMap newMap cfgs gc_old
    | Unchanged ->
      (* no diff is stored, also when comparing functions based on CFG because currently there is no mechanism to detect which part was affected by the *)
      append_to_changed ~unchangedHeader:true ~diff:None
-   | Changed -> append_to_changed ~unchangedHeader:true ~diff:diff
+   | Changed when dependenciesMatch -> append_to_changed ~unchangedHeader:true ~diff
+   | Changed ->
+     (* Some nodes in diff only count as unchanged under a rename assumption that does not hold. *)
+     append_to_changed ~unchangedHeader:true ~diff:None
    | _ -> (* this can only be ForceReanalyze or ChangedFunHeader *)
      change_info.exclude_from_rel_destab <- VarinfoSet.add f1.svar change_info.exclude_from_rel_destab;
      append_to_changed ~unchangedHeader:false ~diff:None);
@@ -317,10 +316,9 @@ let compareCilFiles ?(eq=eq_glob) (oldAST: file) (newAST: file) =
   global_typ_acc := [];
 
   let findChanges ?(matchVars=true) ?(matchFuns=true) ?(renameDetection=false) oldMap newMap cfgs name gc_new (change_info, final_matches) =
-    try
-      let gc_old = GlobalMap.find name oldMap in
-      eq ~matchVars ~matchFuns ~renameDetection oldMap newMap cfgs gc_old gc_new (change_info, final_matches)
-    with Not_found ->
+    match GlobalMap.find_opt name oldMap with
+    | Some gc_old -> eq ~matchVars ~matchFuns ~renameDetection oldMap newMap cfgs gc_old gc_new (change_info, final_matches)
+    | None ->
       if not renameDetection then
         change_info.added <- gc_new::change_info.added; (* Global could not be found in old map -> added *)
       change_info, final_matches in

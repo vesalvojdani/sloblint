@@ -1,0 +1,10 @@
+--- tests/incremental/02-cfg-comparison/03-assume-rename-to-local.c
++++ tests/incremental/02-cfg-comparison/03-assume-rename-to-local.c
+@@ -4,7 +4,6 @@
+ 
+ void *t_fun(void *arg) {
+   int l;
+-  g = 1;
+   l = 2;
+   g = l; // RACE!
+   return NULL;
