@@ -453,16 +453,28 @@ let promote_from_callee ~(callee_fresh_in: Names.t) (d: D.t): D.t =
 let private_closed c =
   Names.for_all (function `Left (v, _) -> not v.vglob | `Right () -> true) c
 
+(** Is the memory behind the closed set [c] reachable only from the running thread? True if all variables of [c], and all
+    variables connected with any part of these, to a fixpoint, are local. A variable is private as a whole or not at all:
+    from the address of one member another thread gets to the other members ([container_of]). *)
+let confined l c =
+  let vars = Names.map_names Name.to_var in
+  let rec all_local s =
+    private_closed s && (let s' = vars (closure l.find s) in Names.equal s s' || all_local s')
+  in
+  all_local (vars c)
+
 (* [havoc] is read only when the answer depends on it. *)
 let top_closed l c =
   Names.mem (`Left (Name.of_var (Dummy.unknown ()))) c ||
-  (not (Names.is_fresh c) && not (private_closed c) && l.havoc ())
+  (not (Names.is_fresh c) && not (confined l c) && l.havoc ())
 
 (** Every name in the closure of [s] has a local variable; false without lookup if [s] has a name of a
-    global (the dummies are global). *)
+    global (the dummies are global). Other members of the variables may be shared, so this is not enough for the answer
+    {!Answer.Fresh} (see {!confined}). The analysis uses it only to give more names to private memory that is used for
+    pointers and for numbers, and more names only connect more. *)
 let is_private l s = private_closed s && private_closed (closure l.find s)
 
-(** The closure of [s] contains [#unknown], or [havoc] is set and the closure is neither [{•}] nor private. *)
+(** The closure of [s] contains [#unknown], or [havoc] is set and the closure is neither [{•}] nor {!confined}. *)
 let is_top l s = top_closed l (closure l.find s)
 
 (** Answer of region for one access. *)
@@ -486,19 +498,20 @@ struct
   let should_print = function Known _ -> true | _ -> false
 end
 
-(** Classify an access through an address with names [s]: empty -> no opinion; closure [{•}] or private ->
+(** Classify an access through an address with names [s]: empty -> no opinion; closure [{•}] or {!confined} ->
     fresh; top -> no opinion; else known, the closure without [•] and with indices dropped. *)
 let classify (l: lookup) (s: Names.t): Answer.t =
   let c = closure l.find s in
   if Names.is_empty c then NoOpinion
-  else if Names.is_fresh c || private_closed c then Fresh
+  else if Names.is_fresh c || confined l c then Fresh
   else if top_closed l c then NoOpinion
   else Known (Names.map_names Name.drop_indices (Names.remove_bullet c))
 
-(** Names for [Queries.Regions]: the closed name with its indices if it is the only one, or [] if there are
-    several or the set is empty, fresh, private or top. The client takes the returned name as the root the
-    block hangs off, and with several names (a control-flow join, or a class of connected owners) the root is not known. *)
+(** Names for [Queries.Regions]: the closed name with its indices if it is the only one and a name of a global, or [] if
+    there are several or the set is empty, fresh, confined or top. The client takes the returned name as the root the
+    block hangs off, and with several names (a control-flow join, or a class of connected owners) the root is not known.
+    Neither is it with a local variable, because every activation has its own. *)
 let regions (l: lookup) (s: Names.t): Name.t list =
   match classify l s with
-  | Known _ -> (match Names.names (Names.remove_bullet (closure l.find s)) with [n] -> [n] | _ -> [])
+  | Known _ -> (match Names.names (Names.remove_bullet (closure l.find s)) with [(v, _) as n] when v.vglob -> [n] | _ -> [])
   | _ -> []

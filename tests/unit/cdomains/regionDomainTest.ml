@@ -195,6 +195,22 @@ let test_classify _ =
   eq_list [c_slot (Lval (var i))] (regions g0 (ns [c_slot (Lval (var i))]));
   eq_list [] (regions g0 (Names.fresh ()))
 
+let test_confined _ =
+  let local n = let v = makeVarinfo false n (TComp (w_ci, [])) in v.vaddrof <- true; v in
+  let member v f: Name.t = (v, `Field (fld w_ci f, `NoOffset)) in
+  let (x, y) = (local "x", local "y") in
+  let x_f = ns [member x "f"] in
+  let known = Answer.Known x_f in
+  eq_answer Fresh (classify (stored []) x_f);
+  eq_answer Fresh (classify (stored [ns [member x "h"; member y "h"]]) x_f);
+  (* another member of x is shared: directly, by way of another member of y, with code that is not analysed *)
+  eq_answer known (classify (stored [ns [member x "h"; Name.of_var h]]) x_f);
+  eq_answer known (classify (stored [ns [member x "h"; member y "h"]; ns [member y "f"; Name.of_var h]]) x_f);
+  eq_answer known (classify (stored [ns [member x "h"; unknown ()]]) x_f);
+  assert_bool "havoc" (is_top { (stored [ns [member x "h"; Name.of_var h]]) with havoc = (fun () -> true) } x_f);
+  (* every activation has its own x: its name is not given to other analyses *)
+  assert_equal [] (regions (stored [ns [member x "h"; Name.of_var h]]) x_f)
+
 let test_index _ =
   let d = D.set p (ns [c_slot (Lval (var i))]) (D.entry ()) in
   let inc = BinOp (PlusA, Lval (var i), one, intType) in
@@ -326,6 +342,7 @@ let tests =
     "link" >:: test_link;
     "private_top" >:: test_private_top;
     "classify" >:: test_classify;
+    "confined" >:: test_confined;
     "index" >:: test_index;
     "deref" >:: test_deref;
     "deref_closure" >:: test_deref_closure;
