@@ -167,20 +167,18 @@ let getAST fileName =
   (*  rmTemps fileAST; *)
   fileAST
 
-(* a visitor that puts calls to constructors at the starting points to main *)
-class addConstructors cons = object
+(* a visitor that puts calls at the starting points to main; each call is given by the function and its arguments *)
+class addCallsToMain calls = object
   inherit nopCilVisitor
-  val mutable cons1 = cons
   method! vfunc fd =
     if List.mem fd.svar.vname (get_string_list "mainfun") then begin
-      Logs.debug "Adding constructors to: %s" fd.svar.vname;
+      Logs.debug "Adding calls to: %s" fd.svar.vname;
       let loc = match fd.sbody.bstmts with
         | s :: _ -> get_stmtLoc s
         | [] -> locUnknown
       in
-      let f fd = mkStmt (Instr [Call (None,Lval (Var fd.svar, NoOffset),[],loc,locUnknown)]) in (* TODO: fd declaration loc for eloc? *)
-      let call_cons = List.map f cons1 in
-      let body = mkBlock (call_cons @ fd.sbody.bstmts) in
+      let f (fvar, args) = mkStmt (Instr [Call (None,Lval (Var fvar, NoOffset),args,loc,locUnknown)]) in (* TODO: fd declaration loc for eloc? *)
+      let body = mkBlock (List.map f calls @ fd.sbody.bstmts) in
       fd.sbody <- body;
       ChangeTo fd
     end else SkipChildren
@@ -239,7 +237,27 @@ let callConstructors ast =
   in
   let d_fundec () fd = Pretty.text fd.svar.vname in
   Logs.debug "Constructors: %a" (Pretty.d_list ", " d_fundec) constructors;
-  visitCilFileSameGlobals (new addConstructors constructors) ast;
+  visitCilFileSameGlobals (new addCallsToMain (List.map (fun fd -> (fd.svar, [])) constructors)) ast;
+  ast
+
+(** Registers the destructors with [atexit] at the start of the main functions, as the C runtime does.
+    Destructors run when the program returns from main or calls [exit], while other threads may still be running.
+
+    Must be applied after {!callConstructors}, such that the registrations come before the calls of the constructors, which may call [exit], too.
+    The order of destructors is not modeled, because Goblint analyzes functions registered with [atexit] as threads.
+    Therefore, writes that the exiting thread protects by a mutex that it still holds are not visible in destructors (unsound). *)
+let registerDestructors ast =
+  let destructors = foldGlobals ast (fun acc glob ->
+      match glob with
+      | GFun({svar={vattr=attr; _}; _} as def, _) when hasAttribute "destructor" attr -> def :: acc
+      | _ -> acc
+    ) []
+  in
+  if destructors <> [] then (
+    let callback_type = TPtr (TFun (voidType, Some [], false, []), []) in
+    let atexit = findOrCreateFunc ast "atexit" (TFun (intType, Some [("function", callback_type, [])], false, [])) in
+    visitCilFileSameGlobals (new addCallsToMain (List.map (fun fd -> (atexit, [mkAddrOf (var fd.svar)])) destructors)) ast
+  );
   ast
 
 let in_section check attr_list =
