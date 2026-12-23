@@ -1,10 +1,10 @@
---- tests/incremental/00-basic/28-defined-global-unknown-call.c
-+++ tests/incremental/00-basic/28-defined-global-unknown-call.c
+--- tests/incremental/00-basic/28-changed-global-unknown-call.c
++++ tests/incremental/00-basic/28-changed-global-unknown-call.c
 @@ -1,7 +1,7 @@
  #include <pthread.h>
  #include <goblint.h>
  
--extern int h;
+-long h = 1;
 +int h = 1;
  extern void unknown(void); // may write all globals that are not static
  

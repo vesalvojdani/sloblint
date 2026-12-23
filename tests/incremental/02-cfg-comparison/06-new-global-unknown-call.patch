@@ -1,6 +1,6 @@
 --- tests/incremental/02-cfg-comparison/06-new-global-unknown-call.c
 +++ tests/incremental/02-cfg-comparison/06-new-global-unknown-call.c
-@@ -2,16 +2,18 @@
+@@ -2,16 +2,19 @@
  #include <pthread.h>
  #include <goblint.h>
  
@@ -9,9 +9,10 @@
  
  void *t_fun(void *arg) {
    int x;
-   unknown(); // writes h in the new version
--  x = 1;
-+  x = 2; // comparing CFGs, the call before is unchanged
+-  unknown();
++  unknown(); // writes h in the new version
+   x = 1;
++  x = 2; // comparing CFGs, the nodes before this one are unchanged
    return NULL;
  }
  
