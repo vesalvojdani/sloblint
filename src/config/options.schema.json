@@ -2578,6 +2578,13 @@
               "enum": ["never", "always", "sides", "cycle", "unstable_called", "unstable_self", "sides-pp","sides-local"],
               "default": "sides"
             },
+            "side_widen_contexts": {
+              "title": "solvers.td3.side_widen_contexts",
+              "description":
+                "With side_widen sides: also widen if side-effects from the same program point have resulted in a new value in this many contexts. Without such a limit, the analysis does not terminate if contexts depend on the side-effected value and it grows in each new context. A higher limit is more precise for values which grow in many contexts, but only up to a bound. A value of 0 means no limit. Has no effect if narrow-globs is enabled.",
+              "type": "integer",
+              "default": 20
+            },
             "side_widen_gas": {
               "title": "solvers.td3.side_widen_gas",
               "description":
