@@ -1066,7 +1066,11 @@ struct
           else
             VD.top () (* upcasts not! *)
         in
-        let v' = VD.cast ~kind:Internal t v in (* cast to the expected type (the abstract type might be something other than t since we don't change addresses upon casts!) *) (* TODO: proper castkind *)
+        let at_exact_address = match addr with
+          | Addr.Addr (_, o) -> not (Addr.Offs.contains_index o)
+          | _ -> false
+        in
+        let v' = VD.cast_read ~at_exact_address ~kind:Internal t v in (* cast to the expected type (the abstract type might be something other than t since we don't change addresses upon casts!) *) (* TODO: proper castkind *)
         if M.tracing then M.tracel "cast" "Ptr-Deref: cast %a to %a = %a!" VD.pretty v d_type t VD.pretty v';
         let v' = VD.eval_offset (Queries.to_value_domain_ask (Analyses.ask_of_man man)) v' (convert_offset ~man st ofs) (Some exp) None t in (* handle offset *)
         v'
@@ -1727,7 +1731,7 @@ struct
     let update_offset old_value =
       (* Projection globals to highest Precision *)
       let projected_value = project_val (Queries.to_value_domain_ask ask) None None value (is_global ask x) in
-      let new_value = VD.update_offset ~blob_destructive (Queries.to_value_domain_ask ask) old_value offs projected_value lval_raw ((Var x), cil_offset) t in
+      let new_value = VD.update_offset ~blob_destructive ~written:lval_type (Queries.to_value_domain_ask ask) old_value offs projected_value lval_raw ((Var x), cil_offset) t in
       if WeakUpdates.mem x st.weak then (
         if invariant then
           old_value (* without this, invariant for ambiguous pointer might worsen precision for each individual weakly updatable address to their join *)

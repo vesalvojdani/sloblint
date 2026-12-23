@@ -17,7 +17,8 @@ sig
   include Lattice.S
   type offs
   val eval_offset: VDQ.t -> t-> offs -> exp option -> lval option -> typ -> t
-  val update_offset: ?blob_destructive:bool -> VDQ.t -> t -> offs -> t -> exp option -> lval -> typ -> t
+  val update_offset: ?blob_destructive:bool -> ?written:typ -> VDQ.t -> t -> offs -> t -> exp option -> lval -> typ -> t
+  (** @param written type of the lvalue that is written, if it may be larger than the object at the offset. *)
   val update_array_lengths: (exp -> t) -> t -> Cil.typ -> t
   val affect_move: ?replace_with_const:bool -> VDQ.t -> t -> varinfo -> (exp -> int option) -> t
   val affecting_vars: t -> varinfo list
@@ -26,6 +27,11 @@ sig
   val is_statically_safe_cast: typ -> typ -> bool
   val is_dynamically_safe_cast: typ -> typ -> t -> bool
   val cast: kind:castkind -> typ -> t -> t
+  val cast_read: at_exact_address:bool -> kind:castkind -> typ -> t -> t
+  (** {!cast} for a value that was read through a pointer.
+      @param at_exact_address whether the address has no indices.
+      Then a struct that is read at another struct type keeps the values of the fields that both types have at the same place. *)
+
   val smart_join: VDQ.t -> VDQ.t -> t -> t ->  t
   val smart_widen: VDQ.t -> VDQ.t ->  t -> t -> t
   val smart_leq: VDQ.t -> VDQ.t -> t -> t -> bool
@@ -408,6 +414,50 @@ struct
       -> r1 = r2
     | a, b -> a = b
 
+  (** Whether [fld] is a field of a different struct type than the one that [str] is a value of.
+      Such a field comes from an access through a pointer to that other type, for example [p->sa_family]
+      if [p] points to a [struct sockaddr_in] and has the type [struct sockaddr *]. *)
+  let is_field_of_other_struct str (fld: fieldinfo) =
+    match Structs.keys str with
+    | f :: _ -> not (CilType.Compinfo.equal f.fcomp fld.fcomp)
+    | [] -> false
+
+  (** First bit of a field in its struct, and the first bit after it. [None] if the place of the field is not known.
+      An array without elements may be the start of a longer array (flexible array member), so it has no end. *)
+  let field_bits (f: fieldinfo) =
+    try
+      let start = Cilfacade.fieldBitsOffsetOnly f in
+      match f.fbitfield with
+      | Some width -> Some (start, start + width)
+      | None ->
+        match Cil.bitsSizeOf f.ftype with
+        | 0 -> Some (start, max_int)
+        | size -> Some (start, start + size)
+    with SizeOfError _ -> None
+
+  (** Whether two struct types have the same size.
+      Otherwise an index into an array of the one type does not lead to the same element of an array of the other type. *)
+  let have_same_size (c: compinfo) (c': compinfo) =
+    try Cil.bitsSizeOf (TComp (c, [])) = Cil.bitsSizeOf (TComp (c', []))
+    with SizeOfError _ -> false
+
+  (** The fields of the struct that [str] is a value of which share memory with [fld], a field of a different struct type.
+      [`Same f] if [fld] is at the place of the field [f] and has its type. *)
+  let fields_at_other_field str (fld: fieldinfo) =
+    let bits = field_bits fld in
+    let overlaps f =
+      match bits, field_bits f with
+      | Some (start, end_), Some (start', end_') -> start < end_' && start' < end_
+      | _, _ -> true
+    in
+    match List.filter overlaps (Structs.keys str) with
+    | [f] when bits <> None && field_bits f = bits && f.fbitfield = fld.fbitfield && typ_eq f.ftype fld.ftype && have_same_size f.fcomp fld.fcomp -> `Same f
+    | fs -> `Overlapping fs
+
+  (** Make the given fields of a struct value unknown. *)
+  let forget_fields str fs =
+    List.fold_left (fun str (f: fieldinfo) -> Structs.replace str f (top_value ~varAttr:f.fattr f.ftype)) str fs
+
   let cast_addr t a =
     let rec stripVarLenArr t =
       match Cil.unrollType t with
@@ -484,7 +534,7 @@ struct
    * 1. normal casts
    * 2. dereferencing pointers (needed?)
   *)
-  let cast ~kind t v =
+  let cast_read ~at_exact_address ~kind t v =
     (*if v = Bot then v else*)
     match v with
     | Bot
@@ -553,9 +603,21 @@ struct
           if ci.cstruct then
             Struct (match v with
                 | Struct x when same_struct x -> x
-                | Struct x when ci.cfields <> [] ->
-                  let first = List.hd ci.cfields in
-                  Structs.(replace (Structs.create (fun fd -> top_value ~varAttr:fd.fattr fd.ftype) ci) first (get x first))
+                | Struct x ->
+                  let fields = Hashtbl.create 16 in (* by place *)
+                  begin match Structs.keys x with
+                    | f :: _ as fs when at_exact_address && have_same_size f.fcomp ci ->
+                      List.iter (fun f -> Hashtbl.replace fields (field_bits f) f) fs
+                    | _ -> ()
+                  end;
+                  Structs.create (fun (fd: fieldinfo) ->
+                      match field_bits fd with
+                      | None -> top_value ~varAttr:fd.fattr fd.ftype
+                      | bits ->
+                        match Hashtbl.find_opt fields bits with
+                        | Some f when f.fbitfield = fd.fbitfield && typ_eq f.ftype fd.ftype -> Structs.get x f
+                        | _ -> top_value ~varAttr:fd.fattr fd.ftype
+                    ) ci
                 | _ -> log_top __POS__; Structs.create (fun fd -> top_value ~varAttr:fd.fattr fd.ftype) ci
               )
           else
@@ -573,6 +635,8 @@ struct
       if Messages.tracing then Messages.tracel "cast" "cast %a to %a is %a!" pretty v d_type t pretty v';
       v'
 
+
+  let cast ~kind t v = cast_read ~at_exact_address:false ~kind t v
 
   let warn_type op x y =
     Logs.debug "warn_type %s: incomparable abstr. values %a and %a at %a: %a and %a" op pretty_tag x pretty_tag y CilType.Location.pretty !Goblint_tracing.current_loc pretty x pretty y
@@ -922,6 +986,8 @@ struct
 
   (* Funny, this does not compile without the final type annotation! *)
   let rec eval_offset (ask: VDQ.t) (x: t) (offs:offs) (exp:exp option) (v:lval option) (t:typ): t =
+    (* An index may count objects of another type, so a field of another struct type may be at another place. *)
+    let at_exact_address = not (Offs.contains_index offs) in
     let rec do_eval_offset (x:t) (offs:offs) (l:lval option) (o:offset option): t =
       if M.tracing then M.traceli "eval_offset" "do_eval_offset %a %a (%a)" pretty x Offs.pretty offs (Pretty.docOpt (CilType.Exp.pretty ())) exp;
       let r =
@@ -951,6 +1017,14 @@ struct
           | `Field (fld, offs) when fld.fcomp.cstruct -> begin
               match x with
               | Struct str ->
+                let fld =
+                  if at_exact_address && is_field_of_other_struct str fld then
+                    match fields_at_other_field str fld with
+                    | `Same f -> f
+                    | `Overlapping _ -> fld
+                  else
+                    fld
+                in
                 let x = Structs.get str fld in
                 let l', o' = shift_one_over l o in
                 do_eval_offset x offs l' o'
@@ -996,7 +1070,38 @@ struct
     in
     do_eval_offset x offs l o
 
-  let update_offset ?(blob_destructive=false) (ask: VDQ.t) (x:t) (offs:offs) (value:t) (exp:exp option) (v:lval) (t:typ): t =
+  let update_offset ?(blob_destructive=false) ?written (ask: VDQ.t) (x:t) (offs:offs) (value:t) (exp:exp option) (v:lval) (t:typ): t =
+    (* Number of bits from the start of an object of type [t] to the end of the write at the offset [offs].
+       Raises SizeOfError if it is not known. *)
+    let rec written_bits t (offs: offs) =
+      match offs with
+      | `NoOffset -> Cil.bitsSizeOf (Option.get written)
+      | `Field (f, offs) -> Cilfacade.fieldBitsOffsetOnly f + written_bits f.ftype offs
+      | `Index (i, offs) ->
+        match Cil.unrollType t, IndexDomain.to_int i with
+        | TArray (t, _, _), Some i when Z.fits_int32 i -> Z.to_int i * Cil.bitsSizeOf t + written_bits t offs
+        | _, _ -> raise (SizeOfError ("index", t))
+    in
+    (* The fields after [fld] that a write at the offset [offs] from [fld] changes too,
+       because it is made through a pointer to a type that is larger than the object at the address. *)
+    let fields_reached_after str (fld: fieldinfo) offs =
+      let is_whole_field = match written with
+        | None -> true
+        | Some written -> offs = `NoOffset && (fld.fbitfield <> None || written == fld.ftype)
+      in
+      if is_whole_field then
+        []
+      else
+        match field_bits fld, written_bits fld.ftype offs with
+        | Some (start, end_), bits when start + bits > end_ ->
+          List.filter (fun f ->
+              match field_bits f with
+              | Some (start', _) -> end_ <= start' && start' < start + bits
+              | None -> true
+            ) (Structs.keys str)
+        | _, _ -> []
+        | exception SizeOfError _ -> []
+    in
     let rec do_update_offset ?(bitfield:int option=None) (x:t) (offs:offs) (l:lval option) (o:offset option):t =
       if M.tracing then M.traceli "update_offset" "do_update_offset %a %a (%a) %a" pretty x Offs.pretty offs (Pretty.docOpt (CilType.Exp.pretty ())) exp pretty value;
       let mu = function Blob (Blob (y, s', zeroinit), s, _) -> Blob (y, SizeDomain.join s s', zeroinit) | x -> x in
@@ -1096,11 +1201,16 @@ struct
               end
             | `Field (fld, offs) when fld.fcomp.cstruct -> begin
                 match x with
+                | Struct str when is_field_of_other_struct str fld ->
+                  begin match fields_at_other_field str fld with
+                    | `Same f -> do_update_offset x (`Field (f, offs)) l o
+                    | `Overlapping fs -> Struct (forget_fields str fs)
+                  end
                 | Struct str ->
                   begin
                     let l', o' = shift_one_over l o in
                     let value' = do_update_offset ~bitfield:fld.fbitfield (Structs.get str fld) offs l' o' in
-                    Struct (Structs.replace str fld value')
+                    Struct (forget_fields (Structs.replace str fld value') (fields_reached_after str fld offs))
                   end
                 | Bot ->
                   let init_comp compinfo =
