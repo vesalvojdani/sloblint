@@ -90,4 +90,11 @@ val c_deep: access
 (** Conditional access, e.g. on an option. *)
 val if_: (unit -> bool) -> access -> access
 
+(** Access to any element of the array that the argument points into, e.g. [elements w] for [argv] of [getopt].
+    Without it, a shallow access is only to the element that the argument points to. *)
+val elements: access -> access
+
+(** Access to what a field points to, in any element of the array of structs that the argument points into, e.g. [field "flag" w] for [longopts] of [getopt_long]. *)
+val field: string -> access -> access
+
 exception Expected of string

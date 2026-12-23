@@ -35,14 +35,38 @@ exception Expected = Pattern.Expected
 type access =
   | Access of LibraryDesc.Access.t
   | If of (unit -> bool) * access
+  | Elements of access
+  | Field of string * access
 
-let rec eval_access = function
-  | Access acc -> Some acc
+(** The address of any element of the array that [exp] points into. *)
+let any_element exp =
+  Cil.BinOp (PlusPI, exp, MyCFG.unknown_exp, Cilfacade.typeOf exp)
+
+(** The value of field [name] in any element of the array of structs that [exp] points into.
+    @return [None] if [exp] does not point to a struct with such a field. *)
+let field_of_any_element name exp =
+  match Cil.unrollType (Cilfacade.typeOf exp) with
+  | TPtr (typ, _) ->
+    begin match Cil.unrollType typ with
+      | TComp (ci, _) ->
+        Stdlib.List.find_opt (fun (fi: Cil.fieldinfo) -> fi.fname = name) ci.cfields
+        |> Option.map (fun fi -> Cil.Lval (Mem (any_element exp), Field (fi, NoOffset)))
+      | _ -> None
+    end
+  | _ -> None
+
+(** Evaluate an access described for argument [exp].
+    @return The access, and the expression that points to what is accessed, or [None] if there is no access. *)
+let rec eval_access access exp =
+  match access with
+  | Access acc -> Some (acc, exp)
   | If (p, access) ->
     if p () then
-      eval_access access
+      eval_access access exp
     else
       None
+  | Elements access -> eval_access access (any_element exp)
+  | Field (name, access) -> Option.bind (field_of_any_element name exp) (eval_access access)
 
 type ('k, 'l, 'r) arg_desc = {
   accesses: access list;
@@ -65,19 +89,18 @@ let rec accs: type k r. (k, r) args_desc -> Accesses.t = fun args_desc args ->
   match args_desc, args with
   | [], [] -> []
   | VarArgs arg_desc, args ->
-    List.filter_map (fun access ->
-        match eval_access access with
-        | Some acc -> Some (acc, args)
-        | None -> None
+    List.concat_map (fun access ->
+        List.filter_map (eval_access access) args
+        |> List.map (fun ((acc: Access.t), exp) -> (acc, ([exp]: Cil.exp list)))
       ) arg_desc.accesses
   | arg_desc :: args_desc, arg :: args ->
     let accs'' = accs args_desc args in
     List.fold_left (fun (accs'': (Access.t * Cil.exp list) list) (access: access) ->
-        match eval_access access with
-        | Some acc ->
+        match eval_access access arg with
+        | Some (acc, exp) ->
           begin match List.assoc_opt acc accs'' with
-            | Some args -> (acc, arg :: args) :: List.remove_assoc acc accs''
-            | None -> (acc, [arg]) :: accs''
+            | Some exps -> (acc, exp :: exps) :: List.remove_assoc acc accs''
+            | None -> (acc, [exp]) :: accs''
           end
         | None -> accs''
       ) accs'' arg_desc.accesses
@@ -89,10 +112,9 @@ let globals_accs (globals: (string * access list) list) =
   List.concat_map (fun (name, accesses) ->
       match Cilfacade.find_name_external_global name with
       | Some vi ->
-        let addrs: Cil.exp list = [AddrOf (Cil.var vi)] in (* not Cil.mkAddrOf, because that sets vaddrof *)
-        List.filter_map (fun access ->
-            Option.map (fun acc -> (acc, addrs)) (eval_access access)
-          ) accesses
+        let addr = Cil.AddrOf (Cil.var vi) in (* not Cil.mkAddrOf, because that sets vaddrof *)
+        List.filter_map (fun access -> eval_access access addr) accesses
+        |> List.map (fun ((acc: Access.t), exp) -> (acc, ([exp]: Cil.exp list)))
       | None -> List.[]
     ) globals
 
@@ -144,3 +166,5 @@ let c = Access { kind = Spawn; deep = false; atomic = false; } (* TODO: Sound, b
 let c_deep = Access { kind = Spawn; deep = true; atomic = false; }
 
 let if_ p access = If (p, access)
+let elements access = Elements access
+let field name access = Field (name, access)
