@@ -38,6 +38,14 @@ sig
   val is_top_value: t -> typ -> bool
   val zero_init_value: ?varAttr:attributes -> typ -> t
 
+  val int_read_unknown: typ -> t -> bool
+  (** Whether the value is an integer, and a read at its address with the given type does not give this integer converted to the type:
+      the type is wider, so that the bytes after the integer are read too, or it is a floating-point type, for which the bytes have another meaning. *)
+
+  val read_at: typ -> t -> t
+  (** [read_at t v] is the value of an lvalue of the type [t] at an address where [v] is stored:
+      unknown if {!int_read_unknown}[ t v], and otherwise [v] cast to [t]. *)
+
   include ArrayDomain.Null with type t := t
 
   val project: VDQ.t -> int_precision option-> ( attributes * attributes ) option -> t -> t
@@ -577,6 +585,18 @@ struct
   let warn_type op x y =
     Logs.debug "warn_type %s: incomparable abstr. values %a and %a at %a: %a and %a" op pretty_tag x pretty_tag y CilType.Location.pretty !Goblint_tracing.current_loc pretty x pretty y
 
+  let int_read_unknown t v =
+    match v, unrollType t with
+    | Int i, (TInt _ | TEnum _ | TPtr _) -> bytesSizeOfInt (ID.ikind i) < Cilfacade.bytesSizeOf t
+    | Int _, TFloat _ -> true
+    | _, _ -> false
+
+  let read_at t v =
+    if int_read_unknown t v then
+      top_value t
+    else
+      cast ~kind:Internal t v (* TODO: proper castkind *)
+
   let rec leq x y =
     match (x,y) with
     | (_, Top) -> true
@@ -705,6 +725,14 @@ struct
     | (_, Bot) -> Bot
     | (Top, x) -> x
     | (x, Top) -> x
+    | (Int x, Int y) when ID.ikind x <> ID.ikind y ->
+      (* An allocated block, which has no type of its own, was written at one type and is refined at another. *)
+      let ik = ID.ikind x in
+      if bytesSizeOfInt ik = bytesSizeOfInt (ID.ikind y) && ID.ikind y <> IBool (* a _Bool that is read from another byte than 0 and 1 is not that byte *) then
+        let@ () = GobRef.wrap AnalysisState.executing_speculative_computations true in (* the program does not convert the value *)
+        Int (ID.meet x (ID.cast_to ~kind:Internal ik y))
+      else
+        Int x
     | (Int x, Int y) -> Int (ID.meet x y)
     | (Float x, Float y) -> Float (FD.meet x y)
     | (Int _, Address _) -> meet x (cast ~kind:Internal !GoblintCil.upointType y) (* TODO: proper castkind *)
@@ -959,14 +987,19 @@ struct
             end
           | `Field (fld, offs) -> begin
               match x with
-              | Union (_, value) ->
+              | Union (active_field, value) ->
                 (match value, Cil.unrollType fld.ftype with
                  (* only return an actual value if we have a type and return actually the exact same type *)
                  | Float f_value, TFloat(fkind, _) when FD.get_fkind f_value = fkind -> Float f_value
                  | Float _, t -> top_value t
                  | _, TFloat(fkind, _)  when not (Cilfacade.isComplexFKind fkind)-> Float (FD.top_of fkind)
                  | _ ->
-                   let x = cast ~kind:Internal fld.ftype value in (* TODO: proper castkind *)
+                   let x =
+                     if UnionDomain.Field.equal active_field (`Lifted fld) then
+                       read_at fld.ftype value (* the member may have been written through a pointer to another type *)
+                     else
+                       cast ~kind:Internal fld.ftype value (* TODO: proper castkind *)
+                   in
                    let l', o' = shift_one_over l o in
                    do_eval_offset x offs l' o')
               | Top -> M.info ~category:Imprecise "Trying to read a field, but the union is unknown"; top ()
