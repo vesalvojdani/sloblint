@@ -566,8 +566,12 @@ struct
         (* | _ -> log_top (); Top *)
         | TVoid _ -> log_top __POS__; Top
         | TBuiltin_va_list _ ->
-          (* cast to __builtin_va_list only happens in preprocessed SV-COMP files where vararg declarations are more explicit *)
-          log_top __POS__; Top
+          begin match v with
+            | Address _ -> v (* a va_list that is read through a pointer: keep the arguments it holds *)
+            | _ ->
+              (* cast to __builtin_va_list only happens in preprocessed SV-COMP files where vararg declarations are more explicit *)
+              log_top __POS__; Top
+          end
         | _ -> log_top __POS__; assert false
       in
       if Messages.tracing then Messages.tracel "cast" "cast %a to %a is %a!" pretty v d_type t pretty v';

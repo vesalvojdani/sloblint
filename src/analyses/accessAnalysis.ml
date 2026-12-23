@@ -37,6 +37,29 @@ struct
     let ad = man.ask reach_or_mpt in
     man.emit (Access {exp=e; ad; kind; atomic; reach})
 
+  (** Access what [exp] points to, transitively if [reach].
+      Integers are not dereferenced to unknown pointers, because that causes many spurious type-based accesses.
+      A [va_list] stands for the arguments that it holds, and what each of them points to is accessed, as if it were passed directly. No access is emitted for a shallow write, because that is one to the [va_list] itself, by [va_copy]. *)
+  let do_access_deref man (kind: AccessKind.t) atomic reach exp =
+    match Cil.unrollType (Cilfacade.typeOf exp) with
+    | TPtr _ ->
+      do_access man kind atomic reach exp
+    | TBuiltin_va_list _ when reach || kind = Read ->
+      let is_vararg = function
+        | Queries.AD.Addr.Addr (v, _) -> Cilfacade.is_varargs_var v
+        | _ -> false
+      in
+      let ad = man.ask (Queries.MayPointTo exp) in
+      if Queries.AD.is_top ad || not (Queries.AD.for_all is_vararg ad) then
+        do_access man kind atomic true exp (* arguments are not known *)
+      else
+        Queries.AD.iter (function
+            | Queries.AD.Addr.Addr (v, _) when reach -> do_access man kind atomic reach (AddrOf (Cil.var v)) (* also reaches from structs *)
+            | Queries.AD.Addr.Addr (v, _) when Cil.isPointerType v.vtype -> do_access man kind atomic reach (Lval (Cil.var v))
+            | _ -> ()
+          ) ad
+    | _ -> ()
+
   (** Three access levels:
       + [deref=false], [reach=false] - Access [exp] without dereferencing, used for all normal reads and all function call arguments.
       + [deref=true], [reach=false] - Access [exp] by dereferencing once (may-point-to), used for lval writes and shallow special accesses.
@@ -44,8 +67,8 @@ struct
   let access_one_top ?(force=false) ?(deref=false) ?(atomic=false) man (kind: AccessKind.t) reach exp =
     if M.tracing then M.traceli "access" "access_one_top %a (kind = %a, reach = %B, deref = %B)" CilType.Exp.pretty exp AccessKind.pretty kind reach deref;
     if force || !collect_local || !emit_single_threaded || ThreadFlag.has_ever_been_multi (Analyses.ask_of_man man) then (
-      if deref && Cil.isPointerType (Cilfacade.typeOf exp) then (* avoid dereferencing integers to unknown pointers, which cause many spurious type-based accesses *)
-        do_access man kind atomic reach exp;
+      if deref then
+        do_access_deref man kind atomic reach exp;
       if M.tracing then M.tracei "access" "distribute_access_exp";
       Access.distribute_access_exp (do_access man Read false false) exp;
       if M.tracing then M.traceu "access" "distribute_access_exp";

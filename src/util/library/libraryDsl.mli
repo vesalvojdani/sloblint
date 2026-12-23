@@ -45,7 +45,8 @@ val drop': access list -> ('r, 'r, 'r) arg_desc
 
 
 (** Shallow {!AccessKind.Read} access.
-    All immediate arguments of function calls are always read, this specifies the reading of pointed-to values. *)
+    All immediate arguments of function calls are always read, this specifies the reading of pointed-to values.
+    For a [va_list], this specifies the reading of what the arguments that it holds point to. *)
 val r: access
 
 (** Deep {!AccessKind.Read} access.
