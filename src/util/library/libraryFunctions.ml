@@ -317,8 +317,8 @@ let posix_descs_list: (string * LibraryDesc.t) list = LibraryDsl.[
     ("fseeko", unknown [drop "stream" [r_deep; w_deep]; drop "offset" []; drop "whence" []]);
     ("fileno", unknown [drop "stream" [r_deep; w_deep]]);
     ("fdopen", unknown [drop "fd" []; drop "mode" [r]]);
-    ("getopt", unknown ~attrs:[ThreadUnsafe] ~globals:getopt_globals [drop "argc" []; drop "argv" [r_deep]; drop "optstring" [r]]);
-    ("getopt_long", unknown ~attrs:[ThreadUnsafe] ~globals:getopt_globals [drop "argc" []; drop "argv" [r_deep]; drop "optstring" [r_deep]; drop "longopts" [r]; drop "longindex" [w]]);
+    ("getopt", unknown ~attrs:[ThreadUnsafe] ~globals:getopt_globals [drop "argc" []; drop "argv" [r_deep; elements w]; drop "optstring" [r]]);
+    ("getopt_long", unknown ~attrs:[ThreadUnsafe] ~globals:getopt_globals [drop "argc" []; drop "argv" [r_deep; elements w]; drop "optstring" [r_deep]; drop "longopts" [r; field "name" r; field "flag" w]; drop "longindex" [w]]);
     ("iconv_open", unknown [drop "tocode" [r]; drop "fromcode" [r]]);
     ("iconv", unknown [drop "cd" [r]; drop "inbuf" [r]; drop "inbytesleft" [r;w]; drop "outbuf" [w]; drop "outbytesleft" [r;w]]);
     ("iconv_close", unknown [drop "cd" [f]]);
