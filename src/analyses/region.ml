@@ -429,6 +429,11 @@ struct
       else if ptr_or_agg (Cilfacade.typeOfLval lv) || passes_union o then D.set x (Names.join (D.find x d) n) d
       else if Names.is_empty (without_unknown n) then d
       else link man d (with_unknown n) (* a named integer in a field or element: not remembered there *)
+    | Var _, o when Names.is_fresh n && isPointerType (Cilfacade.typeOfLval lv) && not (passes_union o) ->
+      (* A pointer to a new block is stored into one cell. No owner reaches the block yet, so the store connects no two
+         names, and the class that [link] adds would connect all names in an array element. A struct is left to [link],
+         because it may hold the block twice. *)
+      D.promote (addr_names (lookup man) d lv) d
     | _ -> link man d (store_link man d lv n)
 
   let assign man (lv: lval) (rval: exp): D.t =
