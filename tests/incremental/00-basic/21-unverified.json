@@ -1,0 +1,10 @@
+{
+    "ana": {
+        "int": {
+            "interval": true
+        }
+    },
+    "exp": {
+        "earlyglobs": true
+    }
+}
