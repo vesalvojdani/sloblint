@@ -1,0 +1,11 @@
+--- tests/incremental/00-basic/19-assign_local_instead.c
++++ tests/incremental/00-basic/19-assign_local_instead.c
+@@ -4,7 +4,7 @@
+ 
+ void *t_fun(void *arg) {
+   int l;
+-  g = 1; // RACE!
++  l = 1;
+   l = 2;
+   g = l; // RACE!
+   return NULL;
