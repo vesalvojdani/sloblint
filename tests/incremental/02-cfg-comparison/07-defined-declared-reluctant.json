@@ -1,0 +1,9 @@
+{
+    "incremental": {
+        "compare": "cfg",
+        "detect-renames": false,
+        "reluctant": {
+            "enabled": true
+        }
+    }
+}

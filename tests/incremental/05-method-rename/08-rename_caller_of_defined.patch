@@ -1,0 +1,20 @@
+--- tests/incremental/05-method-rename/08-rename_caller_of_defined.c
++++ tests/incremental/05-method-rename/08-rename_caller_of_defined.c
+@@ -1,14 +1,14 @@
+ #include <pthread.h>
+ 
+ int g;
+-extern void f(void);
++extern void f(void) { }
+ 
+-void foo(void) {
++void bar(void) {
+   f();
+ }
+ 
+ void write_g(void) {
+-  foo();
++  bar();
+   g = 2; // RACE!
+ }
+ 

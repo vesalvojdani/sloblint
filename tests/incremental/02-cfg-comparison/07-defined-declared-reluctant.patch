@@ -1,0 +1,15 @@
+--- tests/incremental/02-cfg-comparison/07-defined-declared-reluctant.c
++++ tests/incremental/02-cfg-comparison/07-defined-declared-reluctant.c
+@@ -1,10 +1,10 @@
+ #include <goblint.h>
+ 
+ int g = 0;
+-extern void f(void) { }
++extern void f(void);
+ 
+ int main(void) {
+   f(); // unchanged, but f is an unknown function in the new version
+-  __goblint_check(g == 0);
++  __goblint_check(g == 0); // UNKNOWN!
+   return 0;
+ }

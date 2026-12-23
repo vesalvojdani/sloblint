@@ -482,8 +482,12 @@ struct
     in
     List.(Logs.info "change_info = { unchanged = %d; changed = %d (with unchangedHeader = %d); added = %d; removed = %d }" (length c.unchanged) (length c.changed) (BatList.count_matching (fun c -> c.unchangedHeader) c.changed) (length c.added) (length c.removed));
 
+    let is_defined_fun = function
+      | {def = Some (Fun _); _} -> true
+      | _ -> false
+    in
     let changed_funs = List.filter_map (function
-        | {old = {def = Some (Fun f); _}; diff = None; _} ->
+        | {old = {def = Some (Fun f); _}; current; diff = None; _} when is_defined_fun current ->
           Logs.info "Completely changed function: %s" f.svar.vname;
           Some f
         | _ -> None
@@ -496,12 +500,14 @@ struct
         | _ -> None
       ) c.changed
     in
+    (* Without rename detection, a function that lost its definition is in [c.changed]. It has no nodes in the new version that could be solved. *)
+    let without_definition = List.filter_map (fun (g: changed_global) -> if is_defined_fun g.current then None else Some g.old) c.changed in
     let removed_funs = List.filter_map (function
         | {def = Some (Fun f); _} ->
           Logs.info "Removed function: %s" f.svar.vname;
           Some f
         | _ -> None
-      ) c.removed
+      ) (without_definition @ c.removed)
     in
 
     let module HM = Hashtbl.Make (Var2 (LVar) (GVar)) in

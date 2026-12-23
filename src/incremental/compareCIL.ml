@@ -284,6 +284,43 @@ let addOldGlobals name gc_old (change_info, final_matches) =
     change_info.removed <- gc_old :: change_info.removed;
   (change_info, final_matches)
 
+(** Whether [f] refers to a global whose name satisfies [p]. *)
+let refers_to_global p (f: fundec) =
+  let found = ref false in
+  let visitor = object
+    inherit nopCilVisitor
+    method! vvrbl v =
+      if v.vglob && p v.vname then
+        found := true;
+      SkipChildren
+  end
+  in
+  ignore (visitCilBlock visitor f.sbody);
+  !found
+
+(** Considers functions as completely changed that refer to a global which is only declared in one version and defined in the other.
+    Such a global gets a new id, and calls of a function without a definition are analyzed differently.
+    {!eq_varinfo} already finds the difference if the storage class changes, which is the case unless the definition is [extern] or [static]. *)
+let change_users_of_defined oldMap newMap change_info =
+  let is_defined gc = Option.is_some gc.def in
+  let defined_in_one = GlobalMap.filter (fun name gc_new ->
+      match GlobalMap.find_opt name oldMap with
+      | Some gc_old -> is_defined gc_old <> is_defined gc_new && (get_varinfo gc_old).vstorage = (get_varinfo gc_new).vstorage
+      | None -> false
+    ) newMap
+  in
+  if not (GlobalMap.is_empty defined_in_one) then (
+    let is_user gc = match gc.def with
+      | Some (Fun f) -> refers_to_global (fun name -> GlobalMap.mem name defined_in_one) f
+      | _ -> false
+    in
+    let users, unchanged = List.partition (fun ({current; _}: unchanged_global) -> is_user current) change_info.unchanged in
+    change_info.unchanged <- unchanged;
+    change_info.changed <-
+      List.map (fun ({old; current}: unchanged_global) -> {old; current; unchangedHeader = true; diff = None}) users
+      @ List.map (fun c -> if is_user c.current then {c with diff = None} else c) change_info.changed
+  )
+
 let compareCilFiles ?(eq=eq_glob) (oldAST: file) (newAST: file) =
   let cfgs = if GobConfig.get_string "incremental.compare" = "cfg"
     then Some Batteries.(CfgTools.getCFG oldAST |> Tuple3.first, CfgTools.getCFG newAST |> Tuple3.get12)
@@ -341,6 +378,7 @@ let compareCilFiles ?(eq=eq_glob) (oldAST: file) (newAST: file) =
       |> GlobalMap.fold addOldGlobals oldMap in
     ()
   );
+  change_users_of_defined oldMap newMap changes;
   changes
 
 (** Given an (optional) equality function between [Cil.global]s, an old and a new [Cil.file], this function computes a [change_info],
