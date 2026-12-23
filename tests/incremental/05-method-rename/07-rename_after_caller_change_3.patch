@@ -1,0 +1,18 @@
+--- tests/incremental/05-method-rename/07-rename_after_caller_change.c
++++ tests/incremental/05-method-rename/07-rename_after_caller_change.c
+@@ -5,9 +5,13 @@
+ void bar(void) {
+ }
+ 
++void foo(void) {
++  glob = 1;
++}
++
+ void *worker(void *arg) {
+-  bar();
+-  bar();
++  foo();
++  foo();
+   return NULL;
+ }
+ 

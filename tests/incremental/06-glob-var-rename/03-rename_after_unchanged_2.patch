@@ -1,0 +1,23 @@
+--- tests/incremental/06-glob-var-rename/03-rename_after_unchanged.c
++++ tests/incremental/06-glob-var-rename/03-rename_after_unchanged.c
+@@ -1,10 +1,10 @@
+ #include <pthread.h>
+ // CRAM
+ // all functions are unchanged
+-int foo;
++int bar;
+ 
+ void set(void) {
+-  foo = 1;
++  bar = 1;
+ }
+ 
+ void *worker(void *arg) {
+@@ -15,6 +15,6 @@
+ int main(void) {
+   pthread_t id;
+   pthread_create(&id, NULL, worker, NULL);
+-  foo = 2;
++  bar = 2;
+   return 0;
+ }

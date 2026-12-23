@@ -7,6 +7,41 @@ open MyCFG
 
 include UpdateCil0
 
+(** Hash tables with varinfo records as keys. Unlike in [Cilfacade.VarinfoH], keys are not identified by their ids, which {!update_ids} changes. *)
+module VarinfoRecordH = Hashtbl.Make (struct
+    type t = varinfo
+    let equal = (==)
+    let hash v = Hashtbl.hash v.vname
+  end)
+
+(** Visitor that replaces every occurrence of a varinfo by the one that [vars] maps it to.
+    For the definition of a variable, the initializer is moved to the new varinfo, because CIL requires that both share it. *)
+class replace_vars_visitor (vars: varinfo VarinfoRecordH.t) = object
+  inherit nopCilVisitor
+
+  method! vglob = function
+    | GVar (v, init, loc) ->
+      begin match VarinfoRecordH.find_opt vars v with
+        | Some old_v ->
+          old_v.vinit.init <- init.init;
+          ChangeDoChildrenPost ([GVar (old_v, old_v.vinit, loc)], Fun.id)
+        | None -> DoChildren
+      end
+    | _ -> DoChildren
+
+  method! vvdec v =
+    match VarinfoRecordH.find_opt vars v with
+    | Some old_v -> ChangeDoChildrenPost (old_v, Fun.id)
+    | None -> DoChildren
+
+  method! vvrbl v =
+    match VarinfoRecordH.find_opt vars v with
+    | Some old_v -> ChangeTo old_v
+    | None -> SkipChildren
+end
+
+(** Gives the globals, locals and statements of [new_file] the ids that they have in [old_file], or new ids if they are added or changed.
+    A global that keeps its id is afterwards represented in [new_file] by its varinfo from [old_file], with the other fields updated. *)
 let update_ids (old_file: file) (ids: max_ids) (new_file: file) (changes: change_info) =
   UpdateCil0.init (); (* reset for server mode *)
 
@@ -24,6 +59,23 @@ let update_ids (old_file: file) (ids: max_ids) (new_file: file) (changes: change
     incr sid_max;
     !sid_max
   in
+  (* Maps the varinfos of the globals in the new file that keep their id to their varinfos from the old file. *)
+  let kept_vars = VarinfoRecordH.create 113 in
+  (* Gives the global [v] of the new file the id of [old_v], and lets [old_v] replace [v] in the new file.
+     Unchanged functions get their old bodies, which contain [old_v]. If the new file also contained [v], a renaming in the next version would only reach one of the two. [CompareCIL] goes by names and would then find the global under its old name in these bodies. Such a function would get a new id, although its unchanged callers call the old one, and races and values would be missed. *)
+  let keep_var (v: varinfo) (old_v: varinfo) =
+    v.vid <- old_v.vid;
+    update_vid_max v.vid;
+    old_v.vname <- v.vname;
+    old_v.vtype <- v.vtype;
+    old_v.vattr <- v.vattr;
+    old_v.vstorage <- v.vstorage;
+    old_v.vinline <- v.vinline;
+    old_v.vdecl <- v.vdecl;
+    old_v.vaddrof <- v.vaddrof;
+    old_v.vreferenced <- v.vreferenced;
+    VarinfoRecordH.replace kept_vars v old_v
+  in
   let override_fundec (target: fundec) (src: fundec) =
     target.sbody <- src.sbody;
     target.sallstmts <- src.sallstmts;
@@ -34,8 +86,7 @@ let update_ids (old_file: file) (ids: max_ids) (new_file: file) (changes: change
     target.svar <- src.svar;
   in
   let reset_fun (f: fundec) (old_f: fundec) =
-    old_f.svar.vname <- f.svar.vname;
-    f.svar.vid <- old_f.svar.vid;
+    keep_var f.svar old_f.svar;
     List.iter2 (fun l o_l -> l.vid <- o_l.vid; o_l.vname <- l.vname) f.slocals old_f.slocals;
     List.iter2 (fun lo o_f -> lo.vid <- o_f.vid; o_f.vname <- lo.vname) f.sformals old_f.sformals;
     List.iter2 (fun s o_s -> s.sid <- o_s.sid) f.sallstmts old_f.sallstmts;
@@ -47,20 +98,14 @@ let update_ids (old_file: file) (ids: max_ids) (new_file: file) (changes: change
     List.iter (fun l -> update_vid_max l.vid) f.slocals;
     List.iter (fun f -> update_vid_max f.vid) f.sformals;
     List.iter (fun s -> update_sid_max s.sid) f.sallstmts;
-    update_vid_max f.svar.vid;
-  in
-  let reset_var (v: varinfo) (old_v: varinfo)=
-    v.vid <- old_v.vid;
-    old_v.vname <- v.vname;
-    update_vid_max v.vid;
   in
   let reset_globals (glob: unchanged_global) =
     try
       match glob.current.def, glob.old.def with
       | Some (Fun nw), Some (Fun old) -> reset_fun nw old
-      | Some (Var nw), Some (Var old) -> reset_var nw old
+      | Some (Var nw), Some (Var old) -> keep_var nw old
       | _, _ -> match glob.current.decls, glob.old.decls with
-        | Some nw, Some old -> reset_var nw old
+        | Some nw, Some old -> keep_var nw old
         | _, _ -> ()
     with Failure m -> ()
   in
@@ -74,8 +119,7 @@ let update_ids (old_file: file) (ids: max_ids) (new_file: file) (changes: change
     if not (List.exists (fun n -> Node.equal n (Statement s)) unchangedNodes) then s.sid <- make_sid ()
   in
   let reset_changed_fun (f: fundec) (old_f: fundec) unchangedHeader (diff: nodes_diff option) =
-    f.svar.vid <- old_f.svar.vid;
-    update_vid_max f.svar.vid;
+    keep_var f.svar old_f.svar;
     if unchangedHeader then
       List.iter2 (fun f old_f -> f.vid <- old_f.vid; update_vid_max f.vid) f.sformals old_f.sformals
     else List.iter (fun f -> f.vid <- make_vid ()) f.sformals;
@@ -124,6 +168,7 @@ let update_ids (old_file: file) (ids: max_ids) (new_file: file) (changes: change
   List.iter reset_globals changes.unchanged;
   List.iter reset_changed_globals changes.changed;
   List.iter update_globals changes.added;
+  visitCilFile (new replace_vars_visitor kept_vars) new_file;
 
   (* Update the sid_max and vid_max *)
   Cil.iterGlobals new_file (update_max_ids ~sid_max ~vid_max);

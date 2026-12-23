@@ -1,0 +1,9 @@
+--- tests/incremental/06-glob-var-rename/03-rename_after_unchanged.c
++++ tests/incremental/06-glob-var-rename/03-rename_after_unchanged.c
+@@ -1,5 +1,6 @@
+ #include <pthread.h>
+ // CRAM
++// all functions are unchanged
+ int foo;
+ 
+ void set(void) {
