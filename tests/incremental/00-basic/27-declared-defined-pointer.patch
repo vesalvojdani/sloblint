@@ -1,0 +1,21 @@
+--- tests/incremental/00-basic/27-declared-defined-pointer.c
++++ tests/incremental/00-basic/27-declared-defined-pointer.c
+@@ -1,7 +1,9 @@
+ #include <pthread.h>
+ 
+ int g;
+-extern void f(void);
++extern void f(void) {
++  g = 2; // RACE!
++}
+ void (*fp)(void) = f;
+ 
+ void *t_fun(void *arg) {
+@@ -12,6 +14,6 @@
+ int main(void) {
+   pthread_t id;
+   pthread_create(&id, NULL, t_fun, NULL);
+-  g = 1; // NORACE
++  g = 1; // RACE!
+   return 0;
+ }

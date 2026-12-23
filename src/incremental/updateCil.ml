@@ -96,15 +96,6 @@ let update_ids (old_file: file) (ids: max_ids) (new_file: file) (changes: change
   let update_var (v: varinfo) =
     v.vid <- make_vid ()
   in
-  let reset_changed_globals (changed: changed_global) =
-    match (changed.current.def, changed.old.def) with
-    | Some (Fun nw), Some (Fun old) -> reset_changed_fun nw old changed.unchangedHeader changed.diff
-    | Some (Var nw), Some (Var old) -> update_var nw
-    | None, None -> (match (changed.current.decls, changed.old.decls) with
-        | Some nw, Some old -> update_var nw
-        | _ -> ())
-    | _ -> ()
-  in
   let update_fun (f: fundec) =
     f.svar.vid <- make_vid ();
     List.iter (fun l -> l.vid <- make_vid ()) f.slocals;
@@ -120,6 +111,13 @@ let update_ids (old_file: file) (ids: max_ids) (new_file: file) (changes: change
         | Some v1 -> update_var v1
         | _ -> ()
     with Failure m -> ()
+  in
+  let reset_changed_globals (changed: changed_global) =
+    match (changed.current.def, changed.old.def) with
+    | Some (Fun nw), Some (Fun old) ->
+      old.svar.vname <- nw.svar.vname; (* unchanged callers refer to [old.svar] *)
+      reset_changed_fun nw old changed.unchangedHeader changed.diff
+    | _, _ -> update_globals changed.current
   in
   List.iter reset_globals changes.unchanged;
   List.iter reset_changed_globals changes.changed;

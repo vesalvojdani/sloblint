@@ -1,0 +1,11 @@
+--- tests/incremental/00-basic/17-declared-defined-var.c
++++ tests/incremental/00-basic/17-declared-defined-var.c
+@@ -1,6 +1,7 @@
+ #include <goblint.h>
+ 
+-extern int a;
++int c; // gives a the id from parsing that b has in the first version
++int a;
+ int b;
+ 
+ int main(void) {
