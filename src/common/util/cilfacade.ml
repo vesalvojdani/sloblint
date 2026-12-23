@@ -717,6 +717,29 @@ let name_fundecs: fundec StringH.t ResettableLazy.t =
 let find_name_fundec name = StringH.find (ResettableLazy.force name_fundecs) name (* name argument must be explicit, otherwise force happens immediately *)
 
 
+class externalGlobalVisitor h =
+  let add vi =
+    if vi.vglob && vi.vstorage <> Static && not (isFunctionType vi.vtype) then
+      StringH.replace h vi.vname vi
+  in
+  object
+    inherit nopCilVisitor
+    method! vglob global = (match global with GVar (vi, _, _) -> add vi | _ -> ()); DoChildren
+    method! vvrbl vi = add vi; SkipChildren (* uses only, not declarations *)
+  end
+
+let name_external_globals: varinfo StringH.t ResettableLazy.t =
+  ResettableLazy.from_fun (fun () ->
+      let h = StringH.create 111 in
+      visitCilFileSameGlobals (new externalGlobalVisitor h) !current_file;
+      h
+    )
+
+(** Find the global variable with external linkage by its name.
+    @return [None] if the program neither defines nor uses it, even if a header that the program includes declares it. *)
+let find_name_external_global name = StringH.find_opt (ResettableLazy.force name_external_globals) name (* name argument must be explicit, otherwise force happens immediately *)
+
+
 type varinfo_role =
   | Formal of fundec
   | Local of fundec
@@ -815,6 +838,7 @@ let reset_lazy () =
   ResettableLazy.reset stmt_fundecs;
   ResettableLazy.reset varinfo_fundecs;
   ResettableLazy.reset name_fundecs;
+  ResettableLazy.reset name_external_globals;
   ResettableLazy.reset varinfo_roles;
   ResettableLazy.reset original_names;
   ResettableLazy.reset stmt_sids
