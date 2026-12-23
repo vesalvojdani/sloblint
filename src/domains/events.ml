@@ -10,8 +10,9 @@ type t =
   | EnterMultiThreaded
   | SplitBranch of exp * bool (** Used to simulate old branch-based split. *)
   | AssignSpawnedThread of lval * ThreadIdDomain.Thread.t (** Assign spawned thread's ID to lval. *)
+  | SpecialResult of CilType.Lval.t (** Library call has returned with its result in lval. Last event of [special], to handle the result on the post-state. The threads that a call creates are not in this post-state yet, so the framework calls [assign] for their result after [threadspawn]. *)
   | Access of {exp: CilType.Exp.t; ad: Queries.AD.t; kind: AccessKind.t; atomic: bool; reach: bool}
-  | Assign of {lval: CilType.Lval.t; exp: CilType.Exp.t} (** Used to simulate old [man.assign]. *) (* TODO: unused *)
+  | Assign of {lval: CilType.Lval.t; exp: CilType.Exp.t} (** Used to simulate old [man.assign]. *)
   | UpdateExpSplit of exp (** Used by expsplit analysis to evaluate [exp] on post-state. *)
   | Assert of exp
   | Unassume of {exp: CilType.Exp.t; tokens: WideningToken.t list}
@@ -30,6 +31,7 @@ let emit_on_deadcode = function
   | Lock _ (* Doesn't need to publish. *)
   | SplitBranch _ (* only emitted in split, which is never dead. *)
   | AssignSpawnedThread _ (* Happens only after live thread spawn. *)
+  | SpecialResult _ (* A call that does not return has no result. *)
   | Assign _
   | UpdateExpSplit _ (* Pointless to split on dead. *)
   | Unassume _ (* Avoid spurious writes. *)
@@ -47,6 +49,7 @@ let pretty () = function
   | EnterMultiThreaded -> text "EnterMultiThreaded"
   | SplitBranch (exp, tv) -> dprintf "SplitBranch (%a, %B)" d_exp exp tv
   | AssignSpawnedThread (lval, tid) -> dprintf "AssignSpawnedThread (%a, %a)" d_lval lval ThreadIdDomain.Thread.pretty tid
+  | SpecialResult lval -> dprintf "SpecialResult %a" CilType.Lval.pretty lval
   | Access {exp; ad; kind; atomic; reach} -> dprintf "Access {exp=%a; ad=%a; kind=%a; atomic=%B; reach=%B}" CilType.Exp.pretty exp Queries.AD.pretty ad AccessKind.pretty kind atomic reach
   | Assign {lval; exp} -> dprintf "Assign {lval=%a, exp=%a}" CilType.Lval.pretty lval CilType.Exp.pretty exp
   | UpdateExpSplit exp -> dprintf "UpdateExpSplit %a" d_exp exp

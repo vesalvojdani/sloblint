@@ -86,6 +86,7 @@ struct
     man.local
 
   let special man lv f arglist : D.t =
+    Option.iter (fun x -> access_one_top man Read false (AddrOf x)) lv; (* only evaluates the address, [SpecialResult] event accesses the lval itself *)
     let desc = LF.find f in
     match desc.special arglist with
     (* TODO: remove Lock/Unlock cases when all those libraryfunctions use librarydescs and don't read mutex contents *)
@@ -96,7 +97,6 @@ struct
       LibraryDesc.Accesses.iter desc.accs (fun {kind; deep = reach; atomic} exp ->
           access_one_top ~deref:true ~atomic man kind reach exp (* access dereferenced using special accesses *)
         ) arglist;
-      Option.iter (fun x -> access_one_top ~deref:true man Write false (AddrOf x)) lv;
       List.iter (access_one_top man Read false) arglist; (* always read all argument expressions without dereferencing *)
       man.local
 
@@ -142,6 +142,18 @@ struct
         ) ad (G.empty ())
       in
       man.sideg man.node events
+    | Events.SpecialResult lval ->
+      (* The result is written after the call, so [Access] must be emitted here for its [oman] to be the post-state of the call. *)
+      let exp = AddrOf lval in
+      access_one_top ~deref:true man Write false exp;
+      (* C does not specify whether the address is evaluated before or after the call. *)
+      let ad = oman.ask (MayPointTo exp) in
+      if not (Queries.AD.leq ad (man.ask (MayPointTo exp))) then
+        man.emit (Access {exp; ad; kind = Write; atomic = false; reach = false});
+      man.local
+    | Events.Longjmped {lval} -> (* setjmp returns again *)
+      Option.iter (fun lval -> access_one_top ~deref:true man Write false (AddrOf lval)) lval;
+      man.local
     | _ ->
       man.local
 end

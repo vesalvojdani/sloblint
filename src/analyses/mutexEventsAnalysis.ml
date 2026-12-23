@@ -17,6 +17,14 @@ struct
 
   let eval_exp_addr (a: Queries.ask) exp = a.f (Queries.MayPointTo exp)
 
+  (** Events for assigning the unknown result of a call to [lv_opt] after its [Lock] and [Unlock] events.
+      Other analyses have already assigned the result in [special], before these events.
+      For a global this is not enough: privatizations keep values of globals by the mutexes held when writing. *)
+  let assign_result lv_opt =
+    match lv_opt with
+    | Some lv -> [Events.Assign {lval = lv; exp = MyCFG.unknown_exp}]
+    | None -> []
+
   let lock man rw may_fail nonzero_return_when_aquired a lv_opt arg =
     let compute_refine_split (e: Addr.t) = match e with
       | Addr a ->
@@ -39,7 +47,8 @@ struct
     | Some lv ->
       let sb = Events.SplitBranch (Lval lv, nonzero_return_when_aquired) in
       Queries.AD.iter (fun e ->
-          man.split () (sb :: Events.Lock (e, rw) :: compute_refine_split e);
+          (* [arg] must be refined before assigning the result, because it may read [lv]. *)
+          man.split () (Events.Lock (e, rw) :: compute_refine_split e @ assign_result lv_opt @ [sb]);
         ) (eval_exp_addr a arg);
       if may_fail then (
         let fail_exp = if nonzero_return_when_aquired then Lval lv else BinOp(Gt, Lval lv, zero, intType) in
@@ -63,7 +72,7 @@ struct
     let remove_rw x = x in
     let unlock arg remove_fn =
       Queries.AD.iter (fun e ->
-          man.split () [Events.Unlock (remove_fn e)]
+          man.split () (Events.Unlock (remove_fn e) :: assign_result lv)
         ) (eval_exp_addr (Analyses.ask_of_man man) arg);
       raise Analyses.Deadcode
     in
@@ -81,7 +90,7 @@ struct
       Queries.AD.iter (fun m ->
           (* unlock-lock each possible mutex as a split to be dependent *)
           (* otherwise may-point-to {a, b} might unlock a, but relock b *)
-          man.split () [Events.Unlock m; Events.Lock (m, true)];
+          man.split () (Events.Unlock m :: Events.Lock (m, true) :: assign_result lv);
         ) ms;
       raise Deadcode (* splits cover all cases *)
     | _ ->
