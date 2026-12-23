@@ -50,6 +50,8 @@ struct
   let query man (type a) (q: a Queries.t): a Queries.result =
     let lvalsEq l1 l2 = CilType.Lval.equal l1 l2 in (* == would be wrong here *)
     match q with
+    | Queries.EvalInt (BinOp ((Eq | Lt), e1, e2, _)) when Cilfacade.readsVolatileOrAtomic e1 || Cilfacade.readsVolatileOrAtomic e2 ->
+      Queries.ID.top () (* The cases below take equal lvalues in e1 and e2 for equal values. *)
     | Queries.EvalInt (BinOp (Eq, e1, e2, t)) when not (isFloat e1) && Basetype.CilExp.equal (canonize e1) (canonize e2) ->
       Queries.ID.of_bool (Cilfacade.get_ikind t) true
     | Queries.EvalInt (BinOp (Lt, e1, e2, t)) when not (isFloat e1) ->

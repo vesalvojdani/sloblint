@@ -1,0 +1,25 @@
+- entry_type: invariant_set
+  metadata:
+    format_version: "2.0"
+    uuid: 5b0c2f0e-6c53-4a55-9d0a-5f1f0f2f5a86
+    creation_time: 2026-12-23T23:00:00Z
+    producer:
+      name: Goblint
+      version: n/a
+    task:
+      input_files:
+      - 86-apron-unassume-atomic.c
+      input_file_hashes:
+        86-apron-unassume-atomic.c: 54b4729ca8d30513588567b007c40ed04726f22ea848bf1c9f26b0f32a67bdf1
+      data_model: LP64
+      language: C
+  content:
+  - invariant:
+      type: loop_invariant
+      location:
+        file_name: 86-apron-unassume-atomic.c
+        line: 8
+        column: 3
+        function: main
+      value: 0 <= i && i <= 100
+      format: c_expression
