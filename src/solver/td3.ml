@@ -477,6 +477,12 @@ module Base =
         assert_can_receive_side y;
         init y;
 
+        (* If [y] is restarted while changed functions are solved separately, then [x] must be evaluated again, but the postsolver only adds it to [side_dep] later.
+           Restarting removes [y] from [side_dep], so [y] is not restarted again. *)
+        (match x, HM.find_option side_dep y with
+         | Some x, Some w -> HM.replace side_dep y (VS.add x w)
+         | _, _ -> ());
+
         WPS.notify_side wps_data x y;
 
         let widen a b =
