@@ -1724,6 +1724,38 @@ struct
             M.debug ~category:Analyzer "Could not obtain the type of %a" Addr.Mval.pretty (x, offs);
             lval_type
     in
+    (* A number that is written to an object of another representation leaves its bytes there, not the converted number. *)
+    let value =
+      (* None if the type is not known: an element of an allocated block may be read at any type later. *)
+      let object_type () =
+        let rec type_at t (o: Offs.t) =
+          match o with
+          | `NoOffset -> Option.map Cil.unrollType t
+          | `Field (f, o) -> type_at (Some f.ftype) o
+          | `Index (i, o) ->
+            match Option.map Cil.unrollType t with
+            | Some (TArray (t, _, _)) -> type_at (Some t) o
+            | Some _ when IdxDom.equal_to Z.zero i = `Eq -> type_at t o
+            | _ -> type_at None o
+        in
+        type_at (if man.ask (Q.IsAllocVar x) then None else Some x.vtype) offs
+      in
+      match value with
+      | Float f ->
+        begin match object_type () with
+          | Some (TFloat (fkind, _)) when FD.get_fkind f = fkind -> value
+          | Some (TVoid _) -> value (* the variable for return values, which has no type *)
+          | Some t -> VD.top_value t
+          | None -> VD.top ()
+        end
+      | Int _
+      | Address _ ->
+        begin match object_type () with
+          | Some (TFloat _ as t) -> VD.top_value t
+          | _ -> value
+        end
+      | _ -> value
+    in
     let update_offset old_value =
       (* Projection globals to highest Precision *)
       let projected_value = project_val (Queries.to_value_domain_ask ask) None None value (is_global ask x) in

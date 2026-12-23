@@ -450,33 +450,40 @@ struct
             | _ -> err @@ Format.sprintf "Cast to neither array index nor struct field. is_zero_offset: %b" (Addr.Offs.cmp_zero_offset o = `MustZero)
           end
     in
+    (* The address of the first object of type [t] at the address, or the address itself if there is none. *)
+    let adjust_mval ((v, o) as mv: Addr.Mval.t) =
+      try (v, adjust_offs v o None) (* cast of one address by adjusting the abstract offset *)
+      with
+      | CastError s -> (* don't know how to handle this cast :( *)
+        if M.tracing then M.tracel "caste" "%s" s;
+        mv (* probably garbage, but this is deref's problem *)
+      (*raise (CastError s)*)
+      | SizeOfError (s,t) ->
+        M.warn "size of error: %s" s;
+        mv
+    in
     let one_addr =
       let open Addr in
       function
       | Addr.Addr ({ vtype; _} as v, o) as a ->
         begin match Cil.unrollType vtype, Cil.unrollType t with
-          (* only allow conversion of float pointers if source and target type are the same *)
-          | TFloat (fkind, _), TFloat (fkind', _) when fkind = fkind' -> a
-          (* do not allow conversion from/to float pointers*)
+          | TFloat (fkind, _), TFloat (fkind', _) when fkind = fkind' -> AD.singleton a
           | TFloat _, _
-          | _, TFloat _ -> UnknownPtr
+          | _, TFloat _ ->
+            let mv = match Cil.unrollType vtype with
+              | TVoid _ -> ({ v with vtype = t }, o) (* as below *)
+              | _ -> adjust_mval (v, o)
+            in
+            (* A read at another type gives the bytes of the value, but Base would convert the value.
+               The unknown pointer makes the value that is read unknown, and the address keeps the target for writes and accesses. *)
+            AD.of_list [UnknownPtr; Addr mv]
           | TVoid _, _ when not (Cilfacade.isCharType t) -> (* we had no information about the type (e.g. malloc), so we add it; ignore for casts to char* since they're special conversions (N1570 6.3.2.3.7) *)
-            Addr ({ v with vtype = t }, o) (* HACK: equal varinfo with different type, causes inconsistencies down the line, when we again assume vtype being "right", but joining etc gives no consideration to which type version to keep *)
-          | _, _ ->
-            begin try Addr (v, (adjust_offs v o None)) (* cast of one address by adjusting the abstract offset *)
-              with
-              | CastError s -> (* don't know how to handle this cast :( *)
-                if M.tracing then M.tracel "caste" "%s" s;
-                a (* probably garbage, but this is deref's problem *)
-              (*raise (CastError s)*)
-              | SizeOfError (s,t) ->
-                M.warn "size of error: %s" s;
-                a
-            end
+            AD.of_mval ({ v with vtype = t }, o) (* HACK: equal varinfo with different type, causes inconsistencies down the line, when we again assume vtype being "right", but joining etc gives no consideration to which type version to keep *)
+          | _, _ -> AD.of_mval (adjust_mval (v, o))
         end
-      | x -> x (* TODO we should also keep track of the type here *)
+      | x -> AD.singleton x (* TODO we should also keep track of the type here *)
     in
-    let a' = AD.map one_addr a in
+    let a' = AD.fold (fun addr acc -> AD.join (one_addr addr) acc) a (AD.empty ()) in
     if M.tracing then M.tracel "cast" "cast_addr %a to %a is %a!" AD.pretty a d_type t AD.pretty a';
     a'
 
@@ -590,7 +597,7 @@ struct
       else
         false
     | (Int x, Int y) -> ID.leq x y
-    | (Float x, Float y) -> FD.leq x y
+    | (Float x, Float y) -> FD.get_fkind x = FD.get_fkind y && FD.leq x y
     | (Int x, Address y) when ID.equal_to Z.zero x = `Eq && not (AD.is_not_null y) -> true
     | (Int _, Address y) when AD.may_be_unknown y -> true
     | (Address _, Int y) when ID.is_top_of (Cilfacade.ptrdiff_ikind ()) y -> true
@@ -616,7 +623,7 @@ struct
     | (Bot, x) -> x
     | (x, Bot) -> x
     | (Int x, Int y) -> (try Int (ID.join x y) with IntDomain.IncompatibleIKinds m -> Messages.warn ~category:Analyzer ~tags:[Category Imprecise] "%s" m; Top)
-    | (Float x, Float y) -> Float (FD.join x y)
+    | (Float x, Float y) -> if FD.get_fkind x = FD.get_fkind y then Float (FD.join x y) else Top
     | (Int x, Address y)
     | (Address y, Int x) -> Address (AD.join y (AD.of_int x))
     | (Address x, Address y) -> Address (AD.join x y)
@@ -645,7 +652,7 @@ struct
     | (Bot, x) -> x
     | (x, Bot) -> x
     | (Int x, Int y) -> (try Int (ID.widen x y) with IntDomain.IncompatibleIKinds m -> Messages.warn ~category:Analyzer "%s" m; Top)
-    | (Float x, Float y) -> Float (FD.widen x y)
+    | (Float x, Float y) -> if FD.get_fkind x = FD.get_fkind y then Float (FD.widen x y) else Top
     (* TODO: symmetric widen, wtf? *)
     | (Int x, Address y)
     | (Address y, Int x) -> Address (AD.widen y (AD.of_int x))
@@ -706,7 +713,7 @@ struct
     | (Top, x) -> x
     | (x, Top) -> x
     | (Int x, Int y) -> Int (ID.meet x y)
-    | (Float x, Float y) -> Float (FD.meet x y)
+    | (Float x, Float y) -> if FD.get_fkind x = FD.get_fkind y then Float (FD.meet x y) else raise Lattice.Uncomparable
     | (Int _, Address _) -> meet x (cast ~kind:Internal !GoblintCil.upointType y) (* TODO: proper castkind *)
     | (Address x, Int y) -> Address (AD.meet x (AD.of_int y))
     | (Address x, Address y) -> Address (AD.meet x y)
@@ -731,7 +738,7 @@ struct
   let rec narrow x y =
     match (x,y) with
     | (Int x, Int y) -> Int (ID.narrow x y)
-    | (Float x, Float y) -> Float (FD.narrow x y)
+    | (Float x, Float y) -> if FD.get_fkind x = FD.get_fkind y then Float (FD.narrow x y) else Float x
     | (Int _, Address _) -> narrow x (cast ~kind:Internal !GoblintCil.upointType y) (* TODO: proper castkind *)
     | (Address x, Int y) -> Address (AD.narrow x (AD.of_int y))
     | (Address x, Address y) -> Address (AD.narrow x y)
