@@ -284,13 +284,13 @@ struct
   struct
     include Printable.StdLeaf
     type t =
-      | Unknown (** Unknown index. Mutex index not synchronized with access index. *)
+      | Const of Z.t (** Constant index. Mutex index not synchronized with access index. *)
       | Star (** Star index. Mutex index synchronized with access index. Corresponds to star_0 in ASE16 paper, multiple star indices not supported in this implementation. *)
     [@@deriving eq, ord, hash]
     let name () = "i-lock index"
 
     let show = function
-      | Unknown -> "?"
+      | Const i -> Z.to_string i
       | Star -> "*"
 
     include Printable.SimpleShow (
@@ -300,22 +300,39 @@ struct
       end
       )
 
-    let equal_to _ _ = `Top
-    let to_int _ = None
-    let top () = Unknown
+    let equal_to i = function
+      | Const j -> if Z.equal i j then `Eq else `Neq
+      | Star -> `Top
+    let to_int = function
+      | Const i -> Some i
+      | Star -> None
   end
 
   include AddressDomain.AddressPrintable (Mval.MakePrintable (Offset.MakePrintable (Idx)))
   let name () = "i-lock"
 
+  (** Convert offset whose indices are constant or {!Exp.star}.
+      Returns [None] if the value of a constant index is not known. *)
   let rec conv_const_offset x =
+    let open GobOption.Syntax in
     match x with
-    | NoOffset    -> `NoOffset
-    | Index (i,o) when Exp.(equal i star) -> `Index (Idx.Star, conv_const_offset o)
-    | Index (_,o) -> `Index (Idx.Unknown, conv_const_offset o)
-    | Field (f,o) -> `Field (f, conv_const_offset o)
+    | NoOffset    -> Some `NoOffset
+    | Index (i,o) ->
+      let* i' =
+        if Exp.(equal i star) then
+          Some Idx.Star
+        else
+          Option.map (fun i -> Idx.Const i) (getInteger (constFold true i))
+      in
+      let+ o' = conv_const_offset o in
+      `Index (i', o')
+    | Field (f,o) ->
+      let+ o' = conv_const_offset o in
+      `Field (f, o')
 
-  let of_mval (v, o) = of_mval (v, conv_const_offset o)
+  (** Lock at an address whose indices are constant or {!Exp.star}.
+      Returns [None] if the value of a constant index is not known, because locks can only be compared by known indices. *)
+  let of_mval (v, o) = Option.map (fun o' -> of_mval (v, o')) (conv_const_offset o)
 end
 
 
