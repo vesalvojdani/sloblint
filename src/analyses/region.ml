@@ -848,11 +848,46 @@ struct
       Queries.LS.of_list (regions l (access_names l man.local e))
     | _ -> Queries.Result.top q
 
+  (** What the library call of the current edge makes of [•]: [{•}] if it publishes no new block. The result is not stored
+      yet. *)
+  let published_by_call man (e: exp) (args: exp list): Names.t =
+    let functions e = match e with
+      | Lval (Var f, NoOffset) | AddrOf (Var f, NoOffset) | StartOf (Var f, NoOffset) -> [f]
+      | _ ->
+        let ad = man.ask (Queries.EvalFunvar e) in
+        (if Queries.AD.mem UnknownPtr ad then [dummyFunDec.svar] else []) @ Queries.AD.to_var_may ad
+    in
+    (* the transfer functions, only for the local state: the edge itself makes their contributions to the partition *)
+    let man = { man with local = D.set_fresh_in (Names.fresh ()) man.local; sideg = (fun _ _ -> ()) } in
+    let after f =
+      let man = { man with local = special man None f args } in
+      match (LibraryFunctions.find ~nowarn:true f).special args with
+      | ThreadCreate { start_routine; arg; _ } -> List.map (fun f -> threadspawn man ~multiple:false None f [arg] man) (functions start_routine)
+      | _ -> [man.local]
+    in
+    List.filter (fun f -> not (has_definition f) || LibraryFunctions.use_special f.vname) (functions e)
+    |> List.concat_map after
+    |> List.fold_left (fun acc d -> Names.join acc (D.fresh_in d)) (Names.fresh ())
+
+  (* Does the current edge evaluate the access to [exp] before it calls a function? So it reads the arguments. What
+     the function accesses through its arguments, the result and the address of the result may come after the function
+     has published a block. *)
+  let precedes_call (lval: lval option) (args: exp list) (kind: AccessKind.t) exp =
+    let reads e = let r = ref [] in Access.distribute_access_exp (fun e -> r := e :: !r) e; !r in
+    let mem = List.exists (CilType.Exp.equal exp) in
+    kind = Read && not (mem args) && not (Option.fold ~none:false ~some:(fun lv -> mem (reads (AddrOf lv))) lval) && mem (List.concat_map reads args)
+
   let access man (a: Queries.access): A.t =
     match a with
-    | Memory { exp; var_opt = Some v; _ } when man.ask (Queries.IsAllocVar v) ->
+    | Memory { exp; var_opt = Some v; kind } when man.ask (Queries.IsAllocVar v) ->
       let l = lookup man in
-      classify l (access_names l man.local exp)
+      let n = access_names l man.local exp in
+      let n = match man.edge with
+        | MyCFG.Proc (lval, e, args) when Names.has_bullet n && not (precedes_call lval args kind exp) ->
+          Names.promote (published_by_call man e args) n
+        | _ -> n
+      in
+      classify l n
     | _ -> A.NoOpinion
 end
 

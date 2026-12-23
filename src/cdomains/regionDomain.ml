@@ -387,6 +387,7 @@ struct
   let ret ((_, r, _): t) = r
   let fresh_in ((_, _, f): t) = f
   let set_ret r ((m, _, f): t): t = (m, r, f)
+  let set_fresh_in f ((m, r, _): t): t = (m, r, f)
 
   (** Entry state: nothing bound, [fresh_in = {•}]. *)
   let entry (): t = make ~vars:(M.empty ()) ~ret:(Names.empty ()) ~fresh_in:(Names.fresh ())
