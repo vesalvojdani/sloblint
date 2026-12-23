@@ -1282,11 +1282,13 @@ struct
   let unlock ask getg sideg (st: BaseComponents (D).t) m =
     let s = MustLockset.remove m (current_lockset ask) in
     let t = current_thread ask in
+    (* Publish the globals that t has written with a mutex held that it does not hold any more. This does not have to be m: t may have locked m after the write. *)
+    (* If t still holds all mutexes from the write, then a thread that needs one of them to read the global has to wait for a later unlock. *)
     let side_cpa = CPA.filter (fun x _ ->
         GWeak.exists (fun s' tm ->
             (* TODO: swap 2^M and T partitioning for lookup by t here first? *)
             let v = ThreadMap.find t tm in
-            (MustLockset.mem m s' && not (VD.is_bot v))
+            (not (MustLockset.subset s' s) && not (VD.is_bot v))
           ) (G.weak (getg (V.global x)))
       ) st.cpa
     in
@@ -1340,9 +1342,10 @@ struct
 
   let unlock ask getg sideg (st: BaseComponents (D).t) m =
     let s = MustLockset.remove m (current_lockset ask) in
+    (* Publish the globals that have been written with a mutex held that is not in s, like in MinePriv. *)
     let side_cpa = CPA.filter (fun x _ ->
         GWeak.exists (fun s' v ->
-            (MustLockset.mem m s' && not (VD.is_bot v))
+            (not (MustLockset.subset s' s) && not (VD.is_bot v))
           ) (G.weak (getg (V.global x)))
       ) st.cpa
     in
