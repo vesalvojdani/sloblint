@@ -86,6 +86,7 @@ _NB! This list is likely incomplete._
 7.  A pointer is not followed if it is
 
     - rebuilt from a pointer difference,
+    - stored as an integer, read back and added to a pointer variable that is null, instead of cast,
     - copied out of shared memory in pieces smaller than a pointer through a character or `void` pointer (a hand-written `memcpy`),
     - stored as an integer and read as a pointer, or the converse, where only a `void` pointer or a pointer to another structure type hides that the memory is used with two types, or
     - printed as text and parsed back (`sprintf` with `%p`, then `sscanf`).

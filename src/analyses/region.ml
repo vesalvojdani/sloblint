@@ -228,6 +228,9 @@ struct
   let pointee t = match unrollType t with TPtr (t, _) -> t | _ -> voidType
   let is_byte_type t = isVoidType t || Cilfacade.isCharType t
 
+  (* Is pointer [e] the constant null? [isZero] is false for a constant that is cast to a pointer. *)
+  let is_null e = isZero (Cil.constFold true (stripCasts e))
+
   (* Can an object of type [t] hold a pointer to data? Pointers to functions do not count. *)
   let rec holds_pointer t = match unrollType t with
     | TPtr (t, _) -> not (isFunctionType t)
@@ -327,31 +330,44 @@ struct
          cut_closed l cut (names l d ptr)
        | None ->
          let from_int = not (ptr_or_agg (Cilfacade.typeOf e')) in
-         if isPointerType t && from_int then
-           if isZero (Cil.constFold true e') then Names.empty ()
-           else
-             let n = names l d e' in
-             if Names.is_empty n then unknown_set () else n
+         if isPointerType t && from_int then names_of_address l d e'
          else
            let n = names l d e' in
            if isPointerType t && isPointerType (Cilfacade.typeOf e') && mixes_numbers l t e' n then with_unknown n else n)
     | UnOp (LNot, _, _) -> Names.empty ()
     | UnOp ((Neg | BNot), e', _) -> cut_closed l Name.to_var (names l d e')
     | Real e' | Imag e' -> names l d e'
+    | BinOp (MinusPP, p, q, _) when is_null q -> names l d p (* [p - (char * ) 0], as in obstack.h *)
     | BinOp ((Lt | Gt | Le | Ge | Eq | Ne | LAnd | LOr | MinusPP), _, _, _) -> Names.empty ()
+    | BinOp ((PlusPI | IndexPI | MinusPI), p, i, _) when is_null p -> names_of_address l d i (* [(char * ) 0 + i] *)
     | BinOp ((PlusPI | IndexPI | MinusPI), p, i, _) ->
       let n = names l d p in
       let typ = pointee (Cilfacade.typeOf p) in
-      if is_byte_type typ then cut_closed l Name.to_var n
-      else
-        (* [p] may point to a struct by a cast from its first member: the step leaves the struct, not the member *)
-        let cut n = let n = Name.deref ~typ n in if Name.is_symbolic n then Name.cut_last_index n else Name.to_var n in
-        cut_closed l cut n
+      let moved =
+        if is_byte_type typ then cut_closed l Name.to_var n
+        else
+          (* [p] may point to a struct by a cast from its first member: the step leaves the struct, not the member *)
+          let cut n = let n = Name.deref ~typ n in if Name.is_symbolic n then Name.cut_last_index n else Name.to_var n in
+          cut_closed l cut n
+      in
+      Names.join moved (names_of_offset l d i)
     | BinOp (_, a, b, _) ->
       (* integer arithmetic and bit operations: an address moved as an integer may land anywhere in its variable *)
       cut_closed l Name.to_var (Names.join (names l d a) (names l d b))
     | Question (_, a, b, _) -> Names.join (names l d a) (names l d b)
     | Const _ | SizeOf _ | SizeOfE _ | SizeOfStr _ | AlignOf _ | AlignOfE _ | AddrOfLabel _ -> Names.empty ()
+
+  (* The names of the pointer converted from integer [i]. *)
+  and names_of_address l d i =
+    if isZero (Cil.constFold true i) then Names.empty ()
+    else
+      let n = names l d i in
+      if Names.is_empty n then unknown_set () else n
+
+  (* The names of an integer [i] that is added to a pointer: the pointer may be null and [i] an address. Only known names
+     count, because every number that was read from memory has the name [#unknown] (item 7 in
+     docs/user-guide/assumptions.md). *)
+  and names_of_offset l d i = cut_closed l Name.to_var (without_unknown (names l d i))
 
   (* The value read from lvalue [lv]. *)
   and lval_names l d ((host, o) as lv) =
@@ -376,7 +392,13 @@ struct
     match host with
     | Var v when isFunctionType v.vtype -> Names.empty ()
     | Var v -> name_at v o
-    | Mem p -> deref l d p
+    | Mem p ->
+      let rec indices = function
+        | NoOffset -> Names.empty ()
+        | Field (_, o) -> indices o
+        | Index (i, o) -> Names.join (names_of_offset l d i) (indices o)
+      in
+      Names.join (deref l d p) (indices o)
 
   (* Names of the memory reached through pointer [p]: the closure of its names, cut to its pointee type. *)
   and deref l d p = RegionDomain.deref l ~typ:(pointee (Cilfacade.typeOf p)) (names l d p)
