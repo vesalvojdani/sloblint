@@ -48,7 +48,8 @@ struct
 
       A lock and an address with different offsets may be the same:
       [s] and [s.a.m] if [a] is the first member of [s] and [m] is the first member of [a], or two members of a union.
-      Different constant indices are assumed to stand for different elements also if the size of the elements is not known. *)
+      If the size of the objects that an index counts is not known, different constant indices are assumed to stand for different elements,
+      unless the address has an unknown index or the offsets suggest that the indices count objects of different types. *)
   let semantic_equal_mval (ml: t) (mv: Mval.t): bool option =
     let element t =
       match GoblintCil.unrollType t with
@@ -58,6 +59,17 @@ struct
     let is_const p i = GobOption.exists p (IndexDomain.to_int i) in
     let is_zero = is_const (Z.equal Z.zero) in
     let is_positive = is_const (fun i -> Z.compare i Z.zero > 0) in
+    let is_same_const i i' = is_const (fun i -> is_const (Z.equal i) i') i in
+    let is_other_const i i' = is_const (fun i -> is_const (fun i' -> not (Z.equal i i')) i') i in
+    let is_definite = Mval.is_definite mv in
+    (* Whether the rest of the offset after an index suggests that both indices count objects of the same type. *)
+    let is_same_step (o: ValueDomain.Offs.t) (o': ValueDomain.Offs.t) =
+      match o, o' with
+      | `NoOffset, `NoOffset
+      | `Index _, `Index _ -> true
+      | `Field (f, _), `Field (f', _) -> CilType.Compinfo.equal f.fcomp f'.fcomp
+      | _, _ -> false
+    in
     (* Compare the offset [o] from an object of type [t] with the offset [o'] from an object of type [t'] at the same address. *)
     let rec equal t (o: ValueDomain.Offs.t) t' (o': ValueDomain.Offs.t) =
       match o, o' with
@@ -67,17 +79,17 @@ struct
           with GoblintCil.SizeOfError _ -> None
         end
       (* different elements *)
-      | `Index (i, _), `Index (i', _) when is_const (fun i -> is_const (fun i' -> not (Z.equal i i')) i') i -> Some false
-      | `Index (i, `Field (f, _)), `Field (f', _)
-      | `Field (f', _), `Index (i, `Field (f, _)) when is_positive i && CilType.Compinfo.equal f.fcomp f'.fcomp -> Some false
+      | `Index (i, o), `Index (i', o') when is_definite && is_other_const i i' && is_same_step o o' -> Some false
+      | `Index (i, (`Field _ as o)), (`Field _ as o')
+      | (`Field _ as o'), `Index (i, (`Field _ as o)) when is_definite && is_positive i && is_same_step o o' -> Some false
       | `Index (i, _), `NoOffset
-      | `NoOffset, `Index (i, _) when is_positive i -> Some false
+      | `NoOffset, `Index (i, _) when is_definite && is_positive i -> Some false
       (* the first element *)
       | `Index (i, o), _ when is_zero i -> equal (element t) o t' o'
       | _, `Index (i', o') when is_zero i' -> equal t o (element t') o'
-      (* the same element if both indices count objects of the same type *)
-      | `Index (i, `NoOffset), `Index (i', `NoOffset) when is_const (fun _ -> is_const (fun _ -> true) i') i -> Some true
-      | `Index (i, (`Field (f, _) as o)), `Index (i', (`Field (f', _) as o')) when is_const (fun _ -> is_const (fun _ -> true) i') i && CilType.Compinfo.equal f.fcomp f'.fcomp -> equal (element t) o (element t') o'
+      (* the same element *)
+      | `Index (i, `NoOffset), `Index (i', `NoOffset) when is_same_const i i' -> Some true
+      | `Index (i, o), `Index (i', o') when is_same_const i i' && is_same_step o o' -> equal (element t) o (element t') o'
       | _, _ -> None
     in
     let (v, o) = to_mval ml in
