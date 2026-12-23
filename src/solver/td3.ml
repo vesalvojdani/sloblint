@@ -75,6 +75,7 @@ module Base =
       rho_write: S.Dom.t HM.t HM.t; (** Side effects from variables to write-only variables with values. Used for fast incremental restarting of write-only variables. *)
       dep: VS.t HM.t; (** Dependencies of variables. Inverse of [infl]. Used for fast pre-reachable pruning in incremental postsolving. *)
       weak_dep: VS.t HM.t; (** Weak dependencies of variables via [demand] (if enabled). *)
+      unverified: VS.t; (** Unknowns at which the verification in the postsolver failed, although they are in [stable]. The next incremental run must solve and verify them again. *)
     }
 
     type marshal = solver_data
@@ -93,6 +94,7 @@ module Base =
       rho_write = HM.create 10;
       dep = HM.create 10;
       weak_dep = HM.create 10;
+      unverified = VS.empty;
     }
 
     let print_data data =
@@ -141,6 +143,7 @@ module Base =
         rho_write = HM.map (fun x w -> HM.copy w) data.rho_write; (* map copies outer HM *)
         dep = HM.copy data.dep;
         weak_dep = HM.copy data.weak_dep;
+        unverified = data.unverified; (* data.unverified is immutable *)
       }
 
     (* The following hack is for fixing hashconsing.
@@ -210,8 +213,9 @@ module Base =
       HM.iter (fun k v ->
           HM.replace weak_dep (S.Var.relift k) (VS.map S.Var.relift v)
         ) data.weak_dep;
+      let unverified = VS.map S.Var.relift data.unverified in
 
-      {st; infl; sides; update_rule_data; rho; wpoint_gas; stable; side_dep; side_infl; var_messages; rho_write; dep; weak_dep}
+      {st; infl; sides; update_rule_data; rho; wpoint_gas; stable; side_dep; side_infl; var_messages; rho_write; dep; weak_dep; unverified}
 
     type phase = Widen | Narrow [@@deriving show] (* used in inner solve *)
 
@@ -711,6 +715,15 @@ module Base =
             ) sys_change.delete
         );
 
+        (* If the unknowns in [data.unverified] stayed stable, they would be superstable: their wrong values would be used without solving or verifying them again. *)
+        VS.iter (fun x ->
+            Logs.debug "Destabilizing unverified %a" S.Var.pretty_trace x;
+            HM.remove stable x;
+            HM.remove superstable x;
+            Hooks.stable_remove x;
+            destabilize x
+          ) data.unverified;
+
         (* [destabilize_leaf] is meant for restarting of globals selected by the user. *)
         (* Must be called on a leaf! *)
         let destabilize_leaf (x : S.v) =
@@ -1078,16 +1091,43 @@ module Base =
       end
       in
 
+      let unverified = ref VS.empty in
+
+      (** Verification that collects the unknowns at which it fails in [unverified]. *)
+      let module IncrVerify: PostSolver.S with module S = S and module VH = HM =
+      struct
+        include PostSolver.Verify (S) (HM)
+
+        (** Adds [x] to [unverified] if [verify ()] fails. *)
+        let collect x verify =
+          let old_verified = !AnalysisState.verified in
+          AnalysisState.verified := Some true;
+          verify ();
+          if !AnalysisState.verified = Some false then
+            unverified := VS.add x !unverified
+          else
+            AnalysisState.verified := old_verified
+
+        let one_side ~vh ~x ~y ~d =
+          collect x (fun () -> one_side ~vh ~x ~y ~d)
+
+        let one_constraint ~vh ~x ~rhs =
+          collect x (fun () -> one_constraint ~vh ~x ~rhs)
+      end
+      in
+
       let module MakeIncrListArg =
       struct
-        module Arg =
+        module StdArg =
         struct
           include Arg
+          let should_verify = false (* disable standard Verify in favor of IncrVerify *)
           let should_warn = false (* disable standard Warn in favor of IncrWarn *)
         end
-        include PostSolver.ListArgFromStdArg (S) (HM) (Arg)
+        include PostSolver.ListArgFromStdArg (S) (HM) (StdArg)
 
         (* Only put postsolvers defined in here with [S] from [CurrentVarEqConstrSys]! *)
+        let postsolvers = (if Arg.should_verify then [(module IncrVerify: M)] else []) @ postsolvers
         let postsolvers = (module IncrPrune: M) :: (module SideInfl: M) :: (module IncrWrite: M) :: (module IncrWarn: M) :: postsolvers
 
         let init_reachable ~vh =
@@ -1104,7 +1144,7 @@ module Base =
       print_data_verbose data "Data after postsolve";
 
       verify_data data;
-      (rho, {st; infl; sides; update_rule_data; rho; wpoint_gas; stable; side_dep; side_infl; var_messages; rho_write; dep; weak_dep})
+      (rho, {st; infl; sides; update_rule_data; rho; wpoint_gas; stable; side_dep; side_infl; var_messages; rho_write; dep; weak_dep; unverified = !unverified})
   end
 
 (** TD3 with no hooks. *)

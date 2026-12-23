@@ -1,0 +1,10 @@
+--- tests/incremental/00-basic/21-unverified.c
++++ tests/incremental/00-basic/21-unverified.c
+@@ -26,5 +26,6 @@
+   loop();
+   g = 42;
+   loop();
+-  return 0;
++  int l = 0;
++  return l;
+ }
