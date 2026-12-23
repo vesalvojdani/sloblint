@@ -758,6 +758,10 @@ sig
   val lock: RD.t -> LRD.t -> LRD.t -> RD.t
   val unlock: W.t -> RD.t -> LRD.t * (Cluster.t list)
 
+  val update_local: W.t -> LRD.t -> LRD.t -> LRD.t
+  (** [update_local w local_m side] updates [local_m], the values that the thread itself has last published to a mutex, by [side = fst (unlock w _)].
+      Clusters without a global from [w] are not in [side]. The thread has not written their globals since, so they stay as they are in [local_m]. *)
+
   val filter_clusters: (Cluster.t -> bool) -> LRD.t -> LRD.t
 
   val name: unit -> string
@@ -781,6 +785,8 @@ struct
 
   let unlock w oct_side =
     oct_side, [()]
+
+  let update_local w local_m side = side
 
   let filter_clusters f oct =
     if f () then
@@ -896,6 +902,8 @@ struct
     if M.tracing then M.traceu "relationpriv" "-> %a" RD.pretty r;
     r
 
+  let is_written w gs = VS.exists (fun g -> W.mem g w) gs
+
   let unlock w oct_side =
     let vars = RD.vars oct_side in
     let gs = List.map (fun var -> match V.find_metadata var with
@@ -906,12 +914,16 @@ struct
     let clusters =
       ClusteringArg.generate gs
       |> List.map VS.of_list
-      |> List.filter (VS.exists (fun g -> W.mem g w)) (* cluster intersection w is non-empty *)
+      |> List.filter (is_written w) (* cluster intersection w is non-empty *)
     in
     let oct_side_cluster gs =
       RD.keep_vars oct_side (gs |> VS.elements |> List.map V.global)
     in
     (LRD.add_seq (List.to_seq clusters |> Seq.map (fun gs -> (gs, oct_side_cluster gs))) (LRD.empty ()), clusters)
+
+  let update_local w local_m side =
+    LRD.filter (fun gs _ -> not (is_written w gs)) local_m
+    |> LRD.fold LRD.add side
 
   let filter_clusters f oct =
     LRD.filter (fun gs _ -> f gs) oct
@@ -995,6 +1007,9 @@ struct
   let unlock w oct_side =
     let lad, clusters = DCCluster.unlock w oct_side in
     ((lad, LRD1.bot ()), clusters)
+
+  let update_local w (local_m, _) (side, _) =
+    (DCCluster.update_local w local_m side, LRD1.bot ())
 
   let filter_clusters f (lad,lad') =
     (LRD1.filter (fun gs _ -> f gs) lad, LRD1.filter (fun gs _ -> f gs) lad')
@@ -1192,7 +1207,8 @@ struct
         let sidev = GMutex.singleton digest rel_side in
         sideg (V.mutex m) (G.create_mutex sidev);
         let lm = LLock.mutex m in
-        let l' = L.add lm rel_side l in
+        let local_m = BatOption.default (LRD.bot ()) (L.find_opt lm l) in
+        let l' = L.add lm (Cluster.update_local w local_m rel_side) l in
         let lmust' = List.fold (fun a c -> LMust.add (lm,c) a) lmust clusters in
         {rel = rel_local; priv = (w',lmust',l')}
     )
