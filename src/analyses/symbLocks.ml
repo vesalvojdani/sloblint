@@ -153,8 +153,10 @@ struct
     let one_lockstep (_,a,m) xs =
       match m with
       | AddrOf (Var v,o) ->
-        let lock = ILock.of_mval (v, o) in
-        A.add (`Right lock) xs
+        begin match ILock.of_mval (v, o) with
+          | Some lock -> A.add (`Right lock) xs
+          | None -> xs
+        end
       | _ ->
         Messages.info ~category:Unsound "Internal error: found a strange lockstep pattern.";
         xs
