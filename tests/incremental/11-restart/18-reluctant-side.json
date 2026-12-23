@@ -1,0 +1,21 @@
+{
+    "ana": {
+        "int": {
+            "interval": true
+        }
+    },
+    "exp": {
+        "earlyglobs": true
+    },
+    "incremental": {
+        "reluctant": {
+            "enabled": true
+        },
+        "restart": {
+            "sided": {
+                "enabled": true,
+                "fuel": 1
+            }
+        }
+    }
+}

@@ -1,0 +1,18 @@
+--- tests/incremental/11-restart/18-reluctant-side.c
++++ tests/incremental/11-restart/18-reluctant-side.c
+@@ -12,12 +12,14 @@
+ }
+ 
+ void f(void) {
++  g = 5; // must not be lost when set restarts g
++  set(2);
+   init();
+ }
+ 
+ int main(void) {
+   f();
+   set(1);
+-  __goblint_check(g <= 2);
++  __goblint_check(g <= 2); // UNKNOWN!
+   return 0;
+ }
