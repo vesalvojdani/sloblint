@@ -580,7 +580,7 @@ struct
         | Int _ ->
           let at = AD.type_of addrs in
           if Cil.isArithmeticType at then
-            VD.cast ~kind:Internal at x (* TODO: proper castkind *)
+            VD.read_at at x
           else
             x
         | _ -> x
@@ -1062,14 +1062,17 @@ struct
       let lookup_with_offs addr =
         let v = (* abstract base value *)
           if cast_ok addr then
-            get_addr ~man ~top:(VD.top_value t) st addr (Some exp)  (* downcasts are safe *)
+            let v = get_addr ~man ~top:(VD.top_value t) st addr (Some exp) in (* downcasts are safe *)
+            if VD.int_read_unknown t v then VD.top () else v (* [cast_ok] accepts every type in an allocated block, which has no type of its own *)
           else
             VD.top () (* upcasts not! *)
         in
         let v' = VD.cast ~kind:Internal t v in (* cast to the expected type (the abstract type might be something other than t since we don't change addresses upon casts!) *) (* TODO: proper castkind *)
         if M.tracing then M.tracel "cast" "Ptr-Deref: cast %a to %a = %a!" VD.pretty v d_type t VD.pretty v';
         let v' = VD.eval_offset (Queries.to_value_domain_ask (Analyses.ask_of_man man)) v' (convert_offset ~man st ofs) (Some exp) None t in (* handle offset *)
-        v'
+        match ofs, v' with
+        | (Field _ | Index _), Int _ -> VD.read_at (Cilfacade.typeOfLval lv) v' (* a field or element in an allocated block may have been written at another type *)
+        | _, _ -> v'
       in
       AD.fold (fun a acc -> VD.join acc (lookup_with_offs a)) p (VD.bot ())
 
