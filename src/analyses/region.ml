@@ -239,6 +239,21 @@ struct
     | TComp (ci, _) -> List.exists (fun f -> holds_pointer f.ftype) ci.cfields
     | _ -> false
 
+  (* May a pointer that [base] takes for the address of the sub-object [o] of a [t] step over memory that holds pointers?
+     A cast from a pointer to a struct gives the address of its first member, in [base] as well, so the address of a first
+     member may be that of the struct. *)
+  let rec may_step_over_pointers t o =
+    let rec at_start = function
+      | `NoOffset -> true
+      | `Index (_, o) -> at_start o
+      | `Field (f, o) -> (not f.fcomp.cstruct || CilType.Fieldinfo.equal f (List.hd f.fcomp.cfields)) && at_start o
+    in
+    at_start o && holds_pointer t || match unrollType t, o with
+    | TArray (t, _, _), `Index (_, o) -> may_step_over_pointers t o
+    | _, `Index (_, o) -> may_step_over_pointers t o
+    | _, `Field (f, o) -> may_step_over_pointers f.ftype o
+    | _, `NoOffset -> false
+
   (* Pointer arithmetic [p ± i] on a character or void pointer with an offset that is constant after folding. *)
   let rec const_byte_arith = function
     | CastE (_, t, e) when isPointerType t && is_byte_type (pointee t) -> const_byte_arith e
@@ -467,7 +482,8 @@ struct
   (** The number [rval] was read from shared memory and may be an address or a part of one, as in a byte-wise copy. If the
       memory that is read or the memory that is written is declared to hold pointers, the names of both are linked by its
       store into [lv]. If the memory that is read is not known, as in [c = *p; *q = c], the names in the written variable are
-      linked.
+      linked. The address of the first member of a struct may be that of the struct ([may_step_over_pointers]), as in the swap
+      of [qsort]; there only a copy to or from other memory that may hold pointers links.
 
       A pointer is not followed (item 7 in docs/user-guide/assumptions.md) if its bytes are copied between two heap blocks,
       which have no declared type, or by way of a variable or a buffer of numbers. A message says so where they are stored
@@ -486,6 +502,16 @@ struct
     let holds_pointers lv = Queries.AD.exists (function
         | Addr (v, _) as a -> not (is_heap v) && holds_pointer (Queries.AD.Addr.type_of a)
         | _ -> false) (targets lv)
+    in
+    let may_hold_pointers lv = Queries.AD.exists (function
+        | Addr (v, o) -> not (is_heap v) && may_step_over_pointers v.vtype o
+        | _ -> false) (targets lv)
+    in
+    (* only variables and members that are declared to hold numbers, and string literals *)
+    let holds_numbers lv = not (may_hold_pointers lv) && not (Queries.AD.exists (function
+        | Addr (v, _) -> is_heap v
+        | UnknownPtr -> true
+        | _ -> false) (targets lv))
     in
     let is_byte_into_heap () =
       is_untyped lv && not (is_large t) && Queries.AD.exists (function Addr (v, _) -> is_heap v | UnknownPtr -> true | _ -> false) (targets lv)
@@ -506,6 +532,8 @@ struct
         in
         if is_buffer then report ();
         link man d (Names.join (region lv) (region lv'))
+      | Lval lv' when not (is_tracked lv') && (may_hold_pointers lv && not (holds_numbers lv') || may_hold_pointers lv' && not (holds_numbers lv)) ->
+        link man d (Names.join (region lv) (region lv'))
       | Lval lv' when not (is_tracked lv') ->
         let inside_one_block = match lv, lv' with
           | (Mem p, NoOffset), (Mem q, NoOffset) -> CilType.Exp.equal (base_pointer p) (base_pointer q)
@@ -516,13 +544,13 @@ struct
           | [x] -> Names.equal (region lv) (region lv') && isPointerType (Name.type_of x)
           | _ -> false
         in
-        if is_byte_into_heap () && not (inside_one_block || inside_one_region) then report ();
+        if may_hold_pointers lv || is_byte_into_heap () && not (inside_one_block || inside_one_region) then report ();
         d
       | _ when holds_pointers lv ->
         report ();
         link man d (cut_closed l Name.to_var (region lv))
       | _ ->
-        if is_byte_into_heap () then report ();
+        if may_hold_pointers lv || is_byte_into_heap () then report ();
         d
 
   let assign man (lv: lval) (rval: exp): D.t =
