@@ -1,0 +1,18 @@
+--- tests/incremental/00-basic/22-new-global-unknown-call.c
++++ tests/incremental/00-basic/22-new-global-unknown-call.c
+@@ -2,6 +2,7 @@
+ #include <pthread.h>
+ #include <goblint.h>
+ 
++int h = 1;
+ extern void unknown(void); // may write all globals that are not static
+ 
+ void *t_fun(void *arg) {
+@@ -10,6 +11,7 @@
+ }
+ 
+ void check(void) {
++  __goblint_check(h == 1); // UNKNOWN!
+ }
+ 
+ int main(void) {
