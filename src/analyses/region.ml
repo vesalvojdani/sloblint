@@ -458,9 +458,77 @@ struct
       D.promote (addr_names (lookup man) d lv) d
     | _ -> link man d (store_link man d lv n)
 
+  (* [p] without pointer arithmetic and casts between pointer types. *)
+  let rec base_pointer = function
+    | CastE (_, t, e) when isPointerType t && isPointerType (Cilfacade.typeOf e) -> base_pointer e
+    | BinOp ((PlusPI | IndexPI | MinusPI), p, _, _) -> base_pointer p
+    | p -> p
+
+  (** The number [rval] was read from shared memory and may be an address or a part of one, as in a byte-wise copy. If the
+      memory that is read or the memory that is written is declared to hold pointers, the names of both are linked by its
+      store into [lv]. If the memory that is read is not known, as in [c = *p; *q = c], the names in the written variable are
+      linked.
+
+      A pointer is not followed (item 7 in docs/user-guide/assumptions.md) if its bytes are copied between two heap blocks,
+      which have no declared type, or by way of a variable or a buffer of numbers. A message says so where they are stored
+      into a heap block or into memory that is declared to hold pointers. *)
+  let copy_number man d (lv: lval) (rval: exp): D.t =
+    let l = lookup man in
+    let t = Cilfacade.typeOfLval lv in
+    let region lv = addr_names l man.local lv in
+    let from_shared_memory () = let n = names l man.local rval in has_unknown n && Names.is_empty (without_unknown n) in
+    (* memory other than [*p] is accessed by its declared type *)
+    let targets = function
+      | Mem p, NoOffset -> man.ask (Queries.MayPointTo p)
+      | _ -> Queries.AD.empty ()
+    in
+    let is_heap v = man.ask (Queries.IsAllocVar v) in
+    let holds_pointers lv = Queries.AD.exists (function
+        | Addr (v, _) as a -> not (is_heap v) && holds_pointer (Queries.AD.Addr.type_of a)
+        | _ -> false) (targets lv)
+    in
+    let is_byte_into_heap () =
+      is_untyped lv && not (is_large t) && Queries.AD.exists (function Addr (v, _) -> is_heap v | UnknownPtr -> true | _ -> false) (targets lv)
+    in
+    let is_tracked = function Var x, _ -> tracked x | _ -> false in
+    let report () =
+      (* the stubs of Goblint copy bytes only inside one array *)
+      if not (Cil.hasAttribute "goblint_stub" (Node.find_fundec man.node).svar.vattr) then
+        M.warn ~category:Unsound "Copy of bytes from memory: if they belong to a pointer, the region analysis does not follow it"
+    in
+    if ptr_or_agg t || is_tracked lv || not (from_shared_memory ()) then d
+    else
+      match stripCasts rval with
+      | Lval lv' when not (is_tracked lv') && (holds_pointers lv || holds_pointers lv') ->
+        let is_buffer = not (holds_pointers lv') && match lv' with
+          | Mem _, NoOffset -> Queries.AD.exists (function Addr (v, _) -> not (is_heap v) | UnknownPtr -> true | _ -> false) (targets lv')
+          | host, _ -> (match host with Var _ -> true | Mem _ -> false)
+        in
+        if is_buffer then report ();
+        link man d (Names.join (region lv) (region lv'))
+      | Lval lv' when not (is_tracked lv') ->
+        let inside_one_block = match lv, lv' with
+          | (Mem p, NoOffset), (Mem q, NoOffset) -> CilType.Exp.equal (base_pointer p) (base_pointer q)
+          | _ -> false
+        in
+        (* the blocks that hang off one pointer are not distinguished *)
+        let inside_one_region = match Names.names (region lv) with
+          | [x] -> Names.equal (region lv) (region lv') && isPointerType (Name.type_of x)
+          | _ -> false
+        in
+        if is_byte_into_heap () && not (inside_one_block || inside_one_region) then report ();
+        d
+      | _ when holds_pointers lv ->
+        report ();
+        link man d (cut_closed l Name.to_var (region lv))
+      | _ ->
+        if is_byte_into_heap () then report ();
+        d
+
   let assign man (lv: lval) (rval: exp): D.t =
     let d = man.local in
-    store man d lv (names (lookup man) d rval) ~index:(`Assign rval)
+    let d = store man d lv (names (lookup man) d rval) ~index:(`Assign rval) in
+    copy_number man d lv rval
 
   let branch man (exp: exp) (tv: bool): D.t = man.local
   let body man (f: fundec): D.t = man.local

@@ -87,11 +87,13 @@ _NB! This list is likely incomplete._
 
     - rebuilt from a pointer difference,
     - stored as an integer, read back and added to a pointer variable that is null, instead of cast,
-    - copied out of shared memory in pieces smaller than a pointer through a character or `void` pointer (a hand-written `memcpy`),
+    - copied in pieces smaller than a pointer (a hand-written `memcpy`) from one heap block to another, or by way of a variable or a buffer of numbers (`c = *p; *q = c`),
     - stored as an integer and read as a pointer, or the converse, where only a `void` pointer or a pointer to another structure type hides that the memory is used with two types, or
     - printed as text and parsed back (`sprintf` with `%p`, then `sscanf`).
 
     An address that is stored as an integer and converted back with a cast of the integer or of the pointer to it, a union or `memcpy` is followed.
+    So is a pointer that is copied in pieces directly from or to a variable that is declared to hold pointers.
+    The analysis reports the other copies in pieces where they store into a heap block or into a variable that is declared to hold pointers (`Copy of bytes from memory`).
 
     The `base` analysis reads a pointer that is not followed as unknown, and the `region` analysis gives no opinion on accesses through it.
     A block that is stored through such a pointer, or whose address leaves the thread in such a way, may be taken as reachable only from the thread that allocated it.
