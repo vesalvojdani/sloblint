@@ -103,6 +103,11 @@ let empty_rename_assms m = VarinfoMap.for_all (fun vo vn -> vo.vname = vn.vname)
 let already_matched oV nV final_matches =
   GobOption.exists (fun v -> v.vid = nV.vid) (VarinfoMap.find_opt oV (fst final_matches))
 
+(** Whether [oV] or [nV] is already matched. Then they must not be matched with each other unless {!already_matched},
+    because matched globals get the same id: two globals of one version would become one. *)
+let any_matched oV nV final_matches =
+  VarinfoMap.mem oV (fst final_matches) || VarinfoMap.mem nV (snd final_matches)
+
 (* looks up the result of the already executed comparison and returns true if it is unchanged, false if it is changed.
    Throws an exception if not found. *)
 let change_info_lookup old_glob new_glob change_info =
@@ -113,8 +118,8 @@ let eq_glob_var ?(finalizeOnlyExactMatch=false) oV gc_old oldMap nV gc_new newMa
   if already_matched oV nV final_matches then
     (* check if this function was already matched and lookup the result *)
     change_info_lookup gc_old gc_new change_info, change_info, final_matches
-  else if not (preservesSameNameMatches oV.vname oldMap nV.vname newMap) then
-    (* do not allow for matches between differently named variables if one of the variables names exists in both, the new and old file *)
+  else if any_matched oV nV final_matches || not (preservesSameNameMatches oV.vname oldMap nV.vname newMap) then
+    (* do not allow for matches with an already matched variable, or between differently named variables if one of the variables names exists in both, the new and old file *)
     false, change_info, final_matches
   else (
     let identical, (_, function_dependencies, global_var_dependencies, renamesOnSuccess) = eq_varinfo oV nV ~rename_mapping:empty_rename_mapping in
@@ -187,8 +192,8 @@ let eqF_only_consider_exact_match gc_old gc_new change_info final_matches oldMap
       if already_matched f1.svar f2.svar final_matches then
         (* check if this function was already matched and lookup the result *)
         change_info_lookup gc_old gc_new change_info, change_info, final_matches
-      else if not (preservesSameNameMatches f1.svar.vname oldMap f2.svar.vname newMap) then
-        (* check that names of match are each only contained in new or old file *)
+      else if any_matched f1.svar f2.svar final_matches || not (preservesSameNameMatches f1.svar.vname oldMap f2.svar.vname newMap) then
+        (* check that neither function is already matched and that names of match are each only contained in new or old file *)
         false, change_info, final_matches
       else
         (* the exact comparison is always uses the AST comparison because only when unchanged this match is manifested *)
