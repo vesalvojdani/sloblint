@@ -200,8 +200,30 @@ let getMergedAST fileASTs =
     E.s (E.error "There were errors during merging\n");
   merged
 
-(* call constructors at start of main functions *)
+(** Calls the constructors at the start of the main functions:
+    by increasing priority, those without a priority last, and by their order in [ast] for equal priorities.
+    This is the order in which programs compiled by GCC and Clang without optimization run them. C does not specify an order for equal priorities. *)
 let callConstructors ast =
+  let rec exp_of_attrparam = function
+    | AInt i -> Some (integer i)
+    | AUnOp (op, p) -> Option.map (fun e -> UnOp (op, e, intType)) (exp_of_attrparam p)
+    | ABinOp (op, p1, p2) ->
+      begin match exp_of_attrparam p1, exp_of_attrparam p2 with
+        | Some e1, Some e2 -> Some (BinOp (op, e1, e2, intType))
+        | _, _ -> None
+      end
+    | _ -> None
+  in
+  let priority attrs = match findAttribute "constructor" attrs with
+    | Some (p :: _) ->
+      begin match Option.bind (exp_of_attrparam p) (fun e -> getInteger (constFold true e)) with
+        | Some priority -> priority
+        | None ->
+          Logs.warn "Unknown constructor priority %a, assuming none" d_attrparam p;
+          Z.of_int 65535
+      end
+    | _ -> Z.of_int 65535 (* the priority of GCC and Clang for constructors without one *)
+  in
   let constructors =
     let cons = ref [] in
     iterGlobals ast (fun glob ->
@@ -210,7 +232,10 @@ let callConstructors ast =
           cons := def::!cons
         | _ -> ()
       );
-    !cons
+    List.rev !cons
+    |> List.map (fun fd -> (priority fd.svar.vattr, fd))
+    |> List.stable_sort (fun (p1, _) (p2, _) -> Z.compare p1 p2)
+    |> List.map snd
   in
   let d_fundec () fd = Pretty.text fd.svar.vname in
   Logs.debug "Constructors: %a" (Pretty.d_list ", " d_fundec) constructors;
