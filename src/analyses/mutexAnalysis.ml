@@ -158,19 +158,18 @@ struct
         man.local
       | Addr mv ->
         let (s, m) = man.local in
-        if warn && not (MustLocksetRW.mem_mval mv s) then
+        let held = MustLocksetRW.find_mval mv s in
+        if warn && held = None then
           M.warn "unlocking mutex (%a) which may not be held" Mval.pretty mv;
-        if MutexTypeAnalysis.must_be_recursive man mv then (
-          let (m', rmed) = MustMultiplicity.decrement mv m in
-          if rmed then
-            (* TODO: don't repeat the same semantic_equal checks *)
-            (* TODO: rmed per lockset element, not aggregated *)
-            (MustLocksetRW.remove_mval mv s, m')
-          else
-            (s, m')
-        )
+        (* The type and the multiplicity belong to the offset with which the mutex was locked. *)
+        let mv = Option.value held ~default:mv in
+        let (m', rmed) = MustMultiplicity.decrement mv m in
+        if MutexTypeAnalysis.must_be_recursive man mv && not rmed then
+          (s, m')
         else
-          (MustLocksetRW.remove_mval mv s, m) (* Should decrement something if may be recursive? No: https://github.com/goblint/analyzer/pull/1430#discussion_r1615266081. *)
+          (* TODO: don't repeat the same semantic_equal checks *)
+          (* TODO: rmed per lockset element, not aggregated *)
+          (MustLocksetRW.remove_mval mv s, m')
 
     let remove = remove' ~warn:true
 

@@ -42,12 +42,12 @@ module Spec = struct
       TIDs.iter (contribute_locks man to_contribute) must_ancestor_descendants
     | _ -> ()
 
-  (** handle unlock of mutex [lock] *)
-  let unlock man tid possibly_running_tids lock =
+  (** handle unlock of the mutex at address [mv] *)
+  let unlock man tid possibly_running_tids mv =
     let shrink_locksets des_tid =
       let old_creation_lockset = G.find tid (man.global des_tid) in
       (* Bot - {something} = Bot. This is exactly what we want in this case! *)
-      let updated_creation_lockset = Lockset.remove lock old_creation_lockset in
+      let updated_creation_lockset = Lockset.remove_mval mv old_creation_lockset in
       let to_contribute = G.singleton tid updated_creation_lockset in
       man.sideg des_tid to_contribute
     in
@@ -70,10 +70,9 @@ module Spec = struct
          let possibly_running_tids =
            ThreadDescendants.get_must_ancestor_running_descendants man tid
          in
-         let lock_opt = LockDomain.MustLock.of_addr addr in
-         (match lock_opt with
-          | Some lock -> unlock man tid possibly_running_tids lock
-          | None -> unknown_unlock man tid possibly_running_tids)
+         (match addr with
+          | Addr mv -> unlock man tid possibly_running_tids mv
+          | _ -> unknown_unlock man tid possibly_running_tids)
        | _ -> ())
     | _ -> ()
 
