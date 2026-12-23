@@ -39,7 +39,7 @@
   "solvers": {
     "td3": {
       "term": true,
-      "space": true,
+      "space": false,
       "space_cache": true,
       "space_restore": true
     }
