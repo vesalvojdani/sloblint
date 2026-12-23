@@ -128,7 +128,7 @@ struct
     let e1, e2 = Cilfacade.remove_binop_pointer_conversions e1 e2 in
     let e1 = normalize_exp e1 in
     let e2 = normalize_exp e2 in
-    if exp_equal e1 e2 then true else
+    if exp_equal e1 e2 then not (Cilfacade.readsVolatileOrAtomic e1) else
       match D.find_class e1 s with
       | Some ss when D.B.mem e2 ss -> true
       | _ -> false
@@ -406,6 +406,8 @@ struct
     && interesting rv
     && is_global_var ask rv = Some false
     && (isIntegralType lvt || isPointerType lvt)
+    && not (Cilfacade.readsVolatileOrAtomic (Lval lv))
+    && not (Cilfacade.readsVolatileOrAtomic rv)
     then D.add_eq (rv,Lval lv) st
     else st
   (*    in

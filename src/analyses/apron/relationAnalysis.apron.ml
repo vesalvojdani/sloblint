@@ -66,19 +66,24 @@ struct
 
   module VH = BatHashtbl.Make (Basetype.Variables)
 
-  let read_globals_to_locals (ask:Queries.ask) getg st e =
+  (** Replaces the globals in [e] by temporary variables, into which their values are read.
+      Each read of a volatile or atomic global gets its own temporary variable, because the global may change between two reads.
+      With [one_state], [e] describes a single state like a witness invariant, so all occurrences of a global share one. *)
+  let read_globals_to_locals ?(one_state=false) (ask:Queries.ask) getg st e =
     let v_ins = VH.create 10 in
     let visitor = object
       inherit nopCilVisitor
       method! vlval = function
         | (Var v, NoOffset) when (v.vglob || ThreadEscape.has_escaped ask v) && RD.Tracked.varinfo_tracked v ->
           let v_in =
-            if VH.mem v_ins v then
+            let reads = List.length (VH.find_all v_ins v) in
+            if reads > 0 && (one_state || not (Cilfacade.isVolatileOrAtomicType v.vtype)) then
               VH.find v_ins v
             else
-              let v_in = Cilfacade.create_var @@ makeVarinfo false (v.vname ^ "#in") v.vtype in (* temporary local g#in for global g *)
+              let suffix = if reads = 0 then "" else string_of_int reads in
+              let v_in = Cilfacade.create_var @@ makeVarinfo false (v.vname ^ "#in" ^ suffix) v.vtype in (* temporary local g#in for global g *)
               v_in.vattr <- v.vattr; (* preserve goblint_relation_track attribute *)
-              VH.replace v_ins v v_in;
+              VH.add v_ins v v_in; (* keeps the bindings of previous reads *)
               v_in
           in
           ChangeTo (Var v_in, NoOffset)
@@ -774,7 +779,7 @@ struct
       let e_orig = e in
       let ask = Analyses.ask_of_man man in
       let e = replace_deref_exps man.ask e in
-      let (rel, e, v_ins) = read_globals_to_locals ask man.global man.local e in
+      let (rel, e, v_ins) = read_globals_to_locals ~one_state:true ask man.global man.local e in
 
       let vars = Basetype.CilExp.get_vars e |> List.unique ~eq:CilType.Varinfo.equal |> List.filter RD.Tracked.varinfo_tracked in
       let rel = RD.forget_vars rel (List.map RV.local vars) in (* havoc *)
