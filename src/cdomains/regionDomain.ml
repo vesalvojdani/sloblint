@@ -131,8 +131,18 @@ struct
   (** Cut before every index that mentions one of [xs] (e.g. the callee's locals). *)
   let cut_vars (xs: varinfo list) (n: t): t = List.fold_left (fun n x -> kill x n) n xs
 
-  (** Indices replaced by the unknown index, for access answers. *)
+  (** Indices replaced by the unknown index, for access answers and element classes ({!Names.element_class}). *)
   let drop_indices ((v, p): t): t = (v, Offset.Exp.top_indices p)
+
+  (** [element_like m n], for overlapping [m] and [n]: [n] cut to the length of [m], with the indices of [n]; [n] if it is
+      not longer. *)
+  let element_like ((_, pm): t) ((v, p): t): t =
+    let rec cut pm p = match pm, p with
+      | `Field (_, m), `Field (f, o) -> `Field (f, cut m o)
+      | `Index (_, m), `Index (e, o) -> `Index (e, cut m o)
+      | _ -> `NoOffset
+    in
+    (v, cut pm p)
 
   let typsig_equal (s1: typsig) (s2: typsig) = Stdlib.compare s1 s2 = 0
 
@@ -155,6 +165,16 @@ struct
     | `NoOffset -> [`NoOffset]
     | `Field (f, o) -> `NoOffset :: List.map (fun q -> `Field (f, q)) (prefixes o)
     | `Index (e, o) -> `NoOffset :: List.map (fun q -> `Index (e, q)) (prefixes o)
+
+  (** May a name with a further index lie below this one? True if the sub-object has an array inside (outside of unions,
+      before which every name is cut). If not, every canonical name below this one is this one. *)
+  let has_index_below (n: t) =
+    let rec has_array t = match unrollType t with
+      | TArray _ -> true
+      | TComp (ci, _) -> ci.cstruct && List.exists (fun f -> has_array f.ftype) ci.cfields
+      | _ -> false
+    in
+    has_array (type_of n)
 
   (** Does the variable of the name have a sub-object of type [typ] anywhere (fields, array elements,
       nested, the whole variable; up to attributes and typedefs)? *)
@@ -243,8 +263,17 @@ struct
   let map_names f = map (function `Left n -> `Left (f n) | b -> b)
   let names s = fold (fun e acc -> match e with `Left n -> n :: acc | `Right () -> acc) s []
 
-  (** Exactly one name, and it is symbolic. *)
-  let is_one_symbolic s = match elements s with [`Left n] -> Name.is_symbolic n | _ -> false
+  (** Exactly one name, and it is symbolic: a set of names of one element. *)
+  let one_symbolic s = match elements s with [`Left n] when Name.is_symbolic n -> Some n | _ -> None
+
+  (** The class [{a[?]}] of one element [a[i]] stands for the classes [{a[e]}] of all [e]: it connects the names below
+      an element with each other but not two elements. [None] if no other name lies below the element. *)
+  let element_class n = if Name.has_index_below n then Some (of_name (Name.drop_indices n)) else None
+
+  (** What class [c] adds to a set with the name [n] that overlaps it: for the class of an element, that of [n]. *)
+  let instance n c = match one_symbolic c with
+    | Some m -> of_name (Name.element_like m n)
+    | None -> c
 
   (** Replace [•] by [o]; unchanged if [•] is absent. *)
   let promote o s = if has_bullet s then join (remove_bullet s) o else s
@@ -261,7 +290,8 @@ struct
   let overlaps s1 s2 = exists (fun e -> exists (Elt.overlap e) s2) s1
 end
 
-(** Partition of index-free name sets; distinct classes never overlap. *)
+(** Partition of name sets; distinct classes never overlap. The names are index-free, except that a class may be one name
+    with unknown indices ({!Names.element_class}). *)
 module Part =
 struct
   include SetDomain.Make (Names)
@@ -323,8 +353,8 @@ let owners (c: Names.t): varinfo list =
       | _ -> acc) c []
 
 (** [closure find s]: to a fixpoint, each name [(v, π)] of [s] with [v] not [#unknown] joined with the
-    classes of [find v] that overlap it; [•] and names overlapping no class kept. [#unknown] is never
-    looked up: a closure holding it is top whatever else it holds. *)
+    classes of [find v] that overlap it ({!Names.instance}); [•] and names overlapping no class kept. [#unknown] is
+    never looked up: a closure holding it is top whatever else it holds. *)
 let closure (find: varinfo -> Part.t) (s: Names.t): Names.t =
   let seen = ref [] in
   let find v = match List.assoc_opt v !seen with
@@ -333,8 +363,8 @@ let closure (find: varinfo -> Part.t) (s: Names.t): Names.t =
   in
   let step s =
     Names.fold (fun e acc -> match e with
-        | `Left (v, _) when not (is_unknown v) ->
-          Part.fold (fun c acc -> if Names.exists (Elt.overlap e) c then Names.join c acc else acc) (find v) acc
+        | `Left ((v, _) as n) when not (is_unknown v) ->
+          Part.fold (fun c acc -> if Names.exists (Elt.overlap e) c then Names.join (Names.instance n c) acc else acc) (find v) acc
         | _ -> acc
       ) s s
   in
@@ -392,15 +422,17 @@ let promotion (s: Names.t): Names.t option =
   if Names.has_bullet s && not (Names.is_empty o) then Some o else None
 
 (** [link d s]: connect the names of [s]. With [s⁻] = [s] without [•]: nothing if
-    [s⁻] is empty; otherwise [•] is promoted to [s⁻] in [d] ({!promotion}), and the class [s⁻] cut before
-    the first index is returned, to be contributed to the unknown of each of its {!owners}, unless [s⁻] is
-    one symbolic name. *)
+    [s⁻] is empty; otherwise [•] is promoted to [s⁻] in [d] ({!promotion}), and a class is returned, to be contributed to
+    the unknown of each of its {!owners}: [s⁻] cut before the first index, or if [s⁻] is one symbolic name its
+    {!Names.element_class}. The latter is needed because a set has only the common prefix [a[i]] of the linked names
+    [a[i].f[0]] and [a[i]]: [a[i].f[0]] and [a[i].g[0]] may meet through [a[i]]. *)
 let link (d: D.t) (s: Names.t): Names.t option * D.t =
   let o = Names.remove_bullet s in
   if Names.is_empty o then (None, d) else
     let d = match promotion s with Some p -> D.promote p d | None -> d in
-    if Names.is_one_symbolic o then (None, d)
-    else (Some (Names.map_names Name.cut_first_index o), d)
+    match Names.one_symbolic o with
+    | Some n -> (Names.element_class n, d)
+    | None -> (Some (Names.map_names Name.cut_first_index o), d)
 
 (** [cut_closed l cut s]: the names a pointer with names [s] may point into after [cut] moves it within
     its target: [cut] applied to [s] and to those names of the closure of [s] that [cut] changes. *)
