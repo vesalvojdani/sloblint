@@ -1,0 +1,21 @@
+--- tests/incremental/06-glob-var-rename/04-merge_globals.c
++++ tests/incremental/06-glob-var-rename/04-merge_globals.c
+@@ -1,15 +1,14 @@
+ #include <pthread.h>
+ 
+-int foo;
+-int bar;
++int baz;
+ 
+ void *t_foo(void *arg) {
+-  foo = 1; // NORACE
++  baz = 1; // RACE!
+   return NULL;
+ }
+ 
+ void *t_bar(void *arg) {
+-  bar = 1; // NORACE
++  baz = 1; // RACE!
+   return NULL;
+ }
+ 

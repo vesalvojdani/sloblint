@@ -1,0 +1,22 @@
+--- tests/incremental/06-glob-var-rename/05-split_global.c
++++ tests/incremental/06-glob-var-rename/05-split_global.c
+@@ -1,14 +1,15 @@
+ #include <goblint.h>
+ 
+-int foo;
++int bar;
++int baz;
+ 
+ void set(void) {
+-  foo = 1;
++  bar = 1;
+ }
+ 
+ int main() {
+-  foo = 2;
++  baz = 2;
+   set();
+-  __goblint_check(foo == 1);
++  __goblint_check(baz == 2);
+   return 0;
+ }
