@@ -6,7 +6,7 @@ extern void unknown(void); // may write all globals that are not static
 
 void *t_fun(void *arg) {
   int x;
-  unknown(); // writes h in the new version
+  unknown();
   x = 1;
   return NULL;
 }
