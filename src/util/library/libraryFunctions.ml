@@ -16,6 +16,42 @@ let intmax_t = lazy (
   !res
 )
 
+(** Access to the global [name] unless the program defines a variable of that name itself.
+    glibc and musl then keep using their own variable, because their [name] is a weak alias. *)
+let unless_defined name (access: LibraryDsl.access): string * LibraryDsl.access list =
+  let is_extern () = match Cilfacade.find_name_external_global name with
+    | Some vi -> vi.vstorage = Extern
+    | None -> false
+  in
+  (name, [LibraryDsl.if_ is_extern access])
+
+(** Accesses to the environment by functions that search it. *)
+let getenv_globals = List.map (fun name -> unless_defined name LibraryDsl.r) ["environ"; "__environ"] (* glibc has it under two names *)
+
+(** Accesses to the environment by functions that change it. *)
+let setenv_globals = getenv_globals @ List.map (fun name -> unless_defined name LibraryDsl.w) ["environ"; "__environ"]
+
+(** Accesses of [tzset] to globals, which other functions make as if by calling it.
+    The writes are atomic, because these functions are thread-safe unless the program itself accesses the globals at the same time.
+    In glibc, [gmtime] and [gmtime_r] also write them, if they are the first of these functions to be called.
+    @see <https://pubs.opengroup.org/onlinepubs/9799919799/functions/tzset.html> *)
+let tzset_globals =
+  getenv_globals
+  @ List.map (fun name -> unless_defined name LibraryDsl.w_atomic) ["tzname"; "timezone"; "daylight"; "__tzname"; "__timezone"; "__daylight"] (* glibc has each under two names *)
+
+(** Accesses of [getopt] and [getopt_long] to globals. *)
+let getopt_globals: (string * LibraryDsl.access list) list =
+  getenv_globals
+  @ LibraryDsl.[
+      ("optarg", [w]);
+      ("optind", [r; w]);
+      ("opterr", [r]);
+      ("optopt", [w]);
+    ]
+
+(** Accesses of [lgamma] to globals. *)
+let lgamma_globals = [unless_defined "signgam" LibraryDsl.w]
+
 (** C standard library functions.
     These are specified by the C standard. *)
 let c_descs_list: (string * LibraryDesc.t) list = LibraryDsl.[
@@ -69,9 +105,9 @@ let c_descs_list: (string * LibraryDesc.t) list = LibraryDsl.[
     ("setvbuf", unknown [drop "stream" [r_deep; w_deep]; drop "buffer" [r; w]; drop "mode" []; drop "size" []]);
     (* TODO: if this is used to set an input buffer, the buffer (second argument) would need to remain TOP, *)
     (* as any future write (or flush) of the stream could result in a write to the buffer *)
-    ("gmtime", unknown ~attrs:[ThreadUnsafe] [drop "timer" [r_deep]]);
+    ("gmtime", unknown ~attrs:[ThreadUnsafe] ~globals:tzset_globals [drop "timer" [r_deep]]);
     ("localeconv", unknown ~attrs:[ThreadUnsafe] []);
-    ("localtime", unknown ~attrs:[ThreadUnsafe] [drop "time" [r]]);
+    ("localtime", unknown ~attrs:[ThreadUnsafe] ~globals:tzset_globals [drop "time" [r]]);
     ("strlen", special [__ "s" [r]] @@ fun s -> Strlen s);
     ("_strlen", special [__ "s" [r]] @@ fun s -> Strlen s);
     ("__builtin_strlen", special [__ "s" [r]] @@ fun s -> Strlen s);
@@ -111,7 +147,7 @@ let c_descs_list: (string * LibraryDesc.t) list = LibraryDsl.[
     ("strerror", unknown ~attrs:[ThreadUnsafe] [drop "errnum" []]);
     ("strspn", unknown [drop "s" [r]; drop "accept" [r]]);
     ("strcspn", unknown [drop "s" [r]; drop "accept" [r]]);
-    ("strftime", unknown [drop "str" [w]; drop "count" []; drop "format" [r]; drop "tp" [r]]);
+    ("strftime", unknown ~globals:tzset_globals [drop "str" [w]; drop "count" []; drop "format" [r]; drop "tp" [r]]);
     ("strtod", unknown [drop "nptr" [r]; drop "endptr" [w]]);
     ("strtol", unknown [drop "nptr" [r]; drop "endptr" [w]; drop "base" []]);
     ("__strtol_internal", unknown [drop "nptr" [r]; drop "endptr" [w]; drop "base" []; drop "group" []]);
@@ -130,8 +166,8 @@ let c_descs_list: (string * LibraryDesc.t) list = LibraryDsl.[
     ("asprintf", unknown (drop "strp" [w] :: drop "format" [r] :: VarArgs (drop' [r_deep]))); (* TODO: glibc section? *)
     ("vasprintf", unknown [drop "strp" [w]; drop "format" [r]; drop "ap" [r_deep]]); (* TODO: what to do with a va_list type? is r_deep correct? *)
     ("vsnprintf", unknown [drop "str" [w]; drop "size" []; drop "format" [r]; drop "ap" [r_deep]]); (* TODO: what to do with a va_list type? is r_deep correct? *)
-    ("mktime", unknown [drop "tm" [r;w]]);
-    ("ctime", unknown ~attrs:[ThreadUnsafe] [drop "rm" [r]]);
+    ("mktime", unknown ~globals:tzset_globals [drop "tm" [r;w]]);
+    ("ctime", unknown ~attrs:[ThreadUnsafe] ~globals:tzset_globals [drop "rm" [r]]);
     ("clearerr", unknown [drop "stream" [w]]); (* TODO: why only w? *)
     ("setbuf", unknown [drop "stream" [w]; drop "buf" [w]]);
     ("wprintf", unknown (drop "fmt" [r] :: VarArgs (drop' [r])));
@@ -150,7 +186,7 @@ let c_descs_list: (string * LibraryDesc.t) list = LibraryDsl.[
     ("labs", special [__ "j" []] @@ fun j -> Math { fun_args = (Abs (ILong, j)) });
     ("llabs", special [__ "j" []] @@ fun j -> Math { fun_args = (Abs (ILongLong, j)) });
     ("imaxabs", special [__ "j" []] @@ fun j -> Math { fun_args = (Abs (Cilfacade.get_ikind (Option.get (Lazy.force intmax_t)), j)) });
-    ("localtime_r", unknown [drop "timep" [r]; drop "result" [w]]);
+    ("localtime_r", unknown ~globals:tzset_globals [drop "timep" [r]; drop "result" [w]]);
     ("strpbrk", unknown [drop "s" [r]; drop "accept" [r]]);
     ("_setjmp", special [__ "env" [w]] @@ fun env -> Setjmp { env }); (* only has one underscore *)
     ("setjmp", special [__ "env" [w]] @@ fun env -> Setjmp { env });
@@ -231,8 +267,9 @@ let posix_descs_list: (string * LibraryDesc.t) list = LibraryDsl.[
     ("fcvt", unknown ~attrs:[ThreadUnsafe] [drop "number" []; drop "ndigits" []; drop "decpt" [w]; drop "sign" [w]]);
     ("ecvt", unknown ~attrs:[ThreadUnsafe] [drop "number" []; drop "ndigits" []; drop "decpt" [w]; drop "sign" [w]]);
     ("gcvt", unknown ~attrs:[ThreadUnsafe] [drop "number" []; drop "ndigit" []; drop "buf" [w]]);
-    ("getdate", unknown ~attrs:[ThreadUnsafe] [drop "string" [r]]);
-    ("getenv", unknown ~attrs:[ThreadUnsafe] [drop "name" [r]]);
+    ("tzset", unknown ~globals:tzset_globals []);
+    ("getdate", unknown ~attrs:[ThreadUnsafe] ~globals:(("getdate_err", [w]) :: tzset_globals) [drop "string" [r]]);
+    ("getenv", unknown ~attrs:[ThreadUnsafe] ~globals:getenv_globals [drop "name" [r]]);
     ("getgrent", unknown ~attrs:[ThreadUnsafe] []);
     ("getgrgid", unknown ~attrs:[ThreadUnsafe] [drop "gid" []]);
     ("getgrnam", unknown ~attrs:[ThreadUnsafe] [drop "name" [r]]);
@@ -266,22 +303,22 @@ let posix_descs_list: (string * LibraryDesc.t) list = LibraryDsl.[
     ("ptsname", unknown ~attrs:[ThreadUnsafe] [drop "fd" []]);
     ("putc_unlocked", unknown ~attrs:[ThreadUnsafe] [drop "c" []; drop "stream" [r_deep; w_deep]]);
     ("putchar_unlocked", unknown ~attrs:[ThreadUnsafe] [drop "c" []]);
-    ("putenv", unknown ~attrs:[ThreadUnsafe] [drop "string" [r; w]]);
+    ("putenv", unknown ~attrs:[ThreadUnsafe] ~globals:setenv_globals [drop "string" [r; w]]);
     ("readdir", unknown ~attrs:[ThreadUnsafe] [drop "dirp" [r_deep]]);
-    ("setenv", unknown ~attrs:[ThreadUnsafe] [drop "name" [r]; drop "name" [r]; drop "overwrite" []]);
+    ("setenv", unknown ~attrs:[ThreadUnsafe] ~globals:setenv_globals [drop "name" [r]; drop "name" [r]; drop "overwrite" []]);
     ("setgrent", unknown ~attrs:[ThreadUnsafe] []);
     ("setpwent", unknown ~attrs:[ThreadUnsafe] []);
     ("setutxent", unknown ~attrs:[ThreadUnsafe] []);
     ("strsignal", unknown ~attrs:[ThreadUnsafe] [drop "sig" []]);
-    ("unsetenv", unknown ~attrs:[ThreadUnsafe] [drop "name" [r]]);
+    ("unsetenv", unknown ~attrs:[ThreadUnsafe] ~globals:setenv_globals [drop "name" [r]]);
     ("lseek", unknown [drop "fd" []; drop "offset" []; drop "whence" []]);
     ("fcntl", unknown (drop "fd" [] :: drop "cmd" [] :: VarArgs (drop' [r; w])));
     ("__open_missing_mode", unknown []);
     ("fseeko", unknown [drop "stream" [r_deep; w_deep]; drop "offset" []; drop "whence" []]);
     ("fileno", unknown [drop "stream" [r_deep; w_deep]]);
     ("fdopen", unknown [drop "fd" []; drop "mode" [r]]);
-    ("getopt", unknown ~attrs:[ThreadUnsafe] [drop "argc" []; drop "argv" [r_deep]; drop "optstring" [r]]);
-    ("getopt_long", unknown  ~attrs:[ThreadUnsafe] [drop "argc" []; drop "argv" [r_deep]; drop "optstring" [r_deep]; drop "longopts" [r]; drop "longindex" [w]]);
+    ("getopt", unknown ~attrs:[ThreadUnsafe] ~globals:getopt_globals [drop "argc" []; drop "argv" [r_deep]; drop "optstring" [r]]);
+    ("getopt_long", unknown ~attrs:[ThreadUnsafe] ~globals:getopt_globals [drop "argc" []; drop "argv" [r_deep]; drop "optstring" [r_deep]; drop "longopts" [r]; drop "longindex" [w]]);
     ("iconv_open", unknown [drop "tocode" [r]; drop "fromcode" [r]]);
     ("iconv", unknown [drop "cd" [r]; drop "inbuf" [r]; drop "inbytesleft" [r;w]; drop "outbuf" [w]; drop "outbytesleft" [r;w]]);
     ("iconv_close", unknown [drop "cd" [f]]);
@@ -400,8 +437,8 @@ let posix_descs_list: (string * LibraryDesc.t) list = LibraryDsl.[
     ("regfree", unknown [drop "preg" [f_deep]]);
     ("ffs", unknown [drop "i" []]);
     ("_exit", special [drop "status" []] @@ Abort);
-    ("execvp", unknown [drop "file" [r]; drop "argv" [r_deep]]);
-    ("execl", unknown (drop "path" [r] :: drop "arg" [r] :: VarArgs (drop' [r])));
+    ("execvp", unknown ~globals:getenv_globals [drop "file" [r]; drop "argv" [r_deep]]);
+    ("execl", unknown ~globals:getenv_globals (drop "path" [r] :: drop "arg" [r] :: VarArgs (drop' [r])));
     ("statvfs", unknown [drop "path" [r]; drop "buf" [w]]);
     ("readlink", unknown [drop "path" [r]; drop "buf" [w]; drop "bufsz" []]);
     ("wcwidth", unknown [drop "c" []]);
@@ -462,7 +499,7 @@ let posix_descs_list: (string * LibraryDesc.t) list = LibraryDsl.[
     ("fdatasync", unknown [drop "fd" []]);
     ("getrusage", unknown [drop "who" []; drop "usage" [w]]);
     ("alphasort", unknown [drop "a" [r]; drop "b" [r]]);
-    ("gmtime_r", unknown [drop "timer" [r]; drop "result" [w]]);
+    ("gmtime_r", unknown ~globals:tzset_globals [drop "timer" [r]; drop "result" [w]]);
     ("rand_r", special [drop "seedp" [r; w]] Rand);
     ("srandom", unknown [drop "seed" []]);
     ("random", special [] Rand);
@@ -484,7 +521,7 @@ let posix_descs_list: (string * LibraryDesc.t) list = LibraryDsl.[
     ("getdelim", unknown [drop "lineptr" [r_deep; w_deep]; drop "n" [r; w]; drop "delimiter" []; drop "stream" [r_deep; w_deep]]);
     ("__getdelim", unknown [drop "lineptr" [r_deep; w_deep]; drop "n" [r; w]; drop "delimiter" []; drop "stream" [r_deep; w_deep]]);
     ("getwdelim", unknown [drop "lineptr" [r_deep; w_deep]; drop "n" [r; w]; drop "delimiter" []; drop "stream" [r_deep; w_deep]]);
-    ("execlp", unknown (drop "file" [r] :: drop "arg" [r] :: VarArgs (drop' [r])));
+    ("execlp", unknown ~globals:getenv_globals (drop "file" [r] :: drop "arg" [r] :: VarArgs (drop' [r])));
     ("gai_strerror", unknown [drop "errcode" []]);
     ("getegid", unknown []);
     ("getgroups", unknown [drop "size" []; drop "list" [w]]);
@@ -700,7 +737,7 @@ let glibc_desc_list: (string * LibraryDesc.t) list = LibraryDsl.[
     ("clearerr_unlocked", unknown [drop "stream" [w]]); (* TODO: why only w? *)
     ("__fpending", unknown [drop "stream" [r_deep]]);
     ("futimesat", unknown [drop "dirfd" []; drop "pathname" [r]; drop "times" [r]]);
-    ("error", unknown ((drop "status" []) :: (drop "errnum" []) :: (drop "format" [r]) :: (VarArgs (drop' [r]))));
+    ("error", unknown ~globals:["error_message_count", [r_atomic; w_atomic]] ((drop "status" []) :: (drop "errnum" []) :: (drop "format" [r]) :: (VarArgs (drop' [r]))));
     ("warn", unknown (drop "format" [r] :: VarArgs (drop' [r])));
     ("gettext", unknown [drop "msgid" [r]]);
     ("euidaccess", unknown [drop "pathname" [r]; drop "mode" []]);
@@ -1067,9 +1104,9 @@ let math_descs_list: (string * LibraryDesc.t) list = LibraryDsl.[
     ("ldexp", unknown [drop "arg" []; drop "exp" []]);
     ("ldexpf", unknown [drop "arg" []; drop "exp" []]);
     ("ldexpl", unknown [drop "arg" []; drop "exp" []]);
-    ("lgamma", unknown ~attrs:[ThreadUnsafe] [drop "x" []]);
-    ("lgammaf", unknown ~attrs:[ThreadUnsafe] [drop "x" []]);
-    ("lgammal", unknown ~attrs:[ThreadUnsafe] [drop "x" []]);
+    ("lgamma", unknown ~attrs:[ThreadUnsafe] ~globals:lgamma_globals [drop "x" []]);
+    ("lgammaf", unknown ~attrs:[ThreadUnsafe] ~globals:lgamma_globals [drop "x" []]);
+    ("lgammal", unknown ~attrs:[ThreadUnsafe] ~globals:lgamma_globals [drop "x" []]);
     ("log", unknown [drop "x" []]);
     ("logf", unknown [drop "x" []]);
     ("logl", unknown [drop "x" []]);

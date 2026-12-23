@@ -83,19 +83,35 @@ let rec accs: type k r. (k, r) args_desc -> Accesses.t = fun args_desc args ->
       ) accs'' arg_desc.accesses
   | _, _ -> invalid_arg "accs"
 
-let special ?(attrs:attr list=[]) args_desc special_cont = {
+(** Accesses to globals given by name, as accesses to what their addresses point to.
+    Globals that the program neither defines nor uses are left out. *)
+let globals_accs (globals: (string * access list) list) =
+  List.concat_map (fun (name, accesses) ->
+      match Cilfacade.find_name_external_global name with
+      | Some vi ->
+        let addrs: Cil.exp list = [AddrOf (Cil.var vi)] in (* not Cil.mkAddrOf, because that sets vaddrof *)
+        List.filter_map (fun access ->
+            Option.map (fun acc -> (acc, addrs)) (eval_access access)
+          ) accesses
+      | None -> List.[]
+    ) globals
+
+let accs ?(globals=List.[]) args_desc: Accesses.t = fun args ->
+  accs args_desc args @ globals_accs globals
+
+let special ?(attrs:attr list=[]) ?globals args_desc special_cont = {
   special = Fun.flip (match_args args_desc) special_cont;
-  accs = accs args_desc;
+  accs = accs ?globals args_desc;
   attrs;
 }
 
-let special' ?(attrs:attr list=[]) args_desc special_cont = {
+let special' ?(attrs:attr list=[]) ?globals args_desc special_cont = {
   special = (fun args -> Fun.flip (match_args args_desc) (special_cont ()) args); (* eta-expanded such that special_cont is re-executed on each call instead of once during LibraryFunctions construction *)
-  accs = accs args_desc;
+  accs = accs ?globals args_desc;
   attrs;
 }
 
-let unknown ?attrs args_desc = special ?attrs args_desc Unknown
+let unknown ?attrs ?globals args_desc = special ?attrs ?globals args_desc Unknown
 
 let empty____desc = {
   match_arg = Pattern.(__);

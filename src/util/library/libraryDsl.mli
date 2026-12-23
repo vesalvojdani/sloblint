@@ -18,18 +18,19 @@ type ('k, 'r) args_desc =
   | (::): ('k, _, 'm) arg_desc * ('m, 'r) args_desc -> ('k, 'r) args_desc (** Cons one argument descriptor. Argument must occur. *)
 
 
-(** Create library function descriptor from arguments descriptor and continuation function, which takes as many arguments as are captured using {!__} and returns the corresponding {!LibraryDesc.type-special}. *)
-val special: ?attrs:LibraryDesc.attr list -> ('k, LibraryDesc.special) args_desc -> 'k -> LibraryDesc.t
+(** Argument access descriptor. *)
+type access
+
+(** Create library function descriptor from arguments descriptor and continuation function, which takes as many arguments as are captured using {!__} and returns the corresponding {!LibraryDesc.type-special}.
+    @param globals Global variables that the function accesses, by name, with accesses to them, e.g. [~globals:["optind", [r; w]]] for [getopt]. They become part of {!LibraryDesc.t.accs} as addresses of the variables, if the program itself defines or uses them. *)
+val special: ?attrs:LibraryDesc.attr list -> ?globals:(string * access list) list -> ('k, LibraryDesc.special) args_desc -> 'k -> LibraryDesc.t
 
 (** Create library function descriptor from arguments descriptor, which must {!drop} all arguments, and continuation function, which takes as an {!unit} argument and returns the corresponding {!LibraryDesc.type-special}.
     Unlike {!special}, this allows the {!LibraryDesc.type-special} of an argumentless function to depend on options, such that they aren't evaluated at initialization time in {!LibraryFunctions}.  *)
-val special': ?attrs:LibraryDesc.attr list -> (LibraryDesc.special, LibraryDesc.special) args_desc -> (unit -> LibraryDesc.special) -> LibraryDesc.t
+val special': ?attrs:LibraryDesc.attr list -> ?globals:(string * access list) list -> (LibraryDesc.special, LibraryDesc.special) args_desc -> (unit -> LibraryDesc.special) -> LibraryDesc.t
 
 (** Create unknown library function descriptor from arguments descriptor, which must {!drop} all arguments. *)
-val unknown: ?attrs:LibraryDesc.attr list -> (LibraryDesc.special, LibraryDesc.special) args_desc -> LibraryDesc.t
-
-(** Argument access descriptor. *)
-type access
+val unknown: ?attrs:LibraryDesc.attr list -> ?globals:(string * access list) list -> (LibraryDesc.special, LibraryDesc.special) args_desc -> LibraryDesc.t
 
 (** Argument descriptor, which captures the named argument with accesses for continuation function of {!special}. *)
 val __: string -> access list -> (Cil.exp -> 'r, Cil.exp list -> 'r, 'r) arg_desc

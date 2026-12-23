@@ -93,10 +93,10 @@ type special =
   | Unknown (** Anything not belonging to other types. *) (* TODO: rename to Other? *)
 
 
-(** Pointer arguments access specification. *)
+(** Access specification of pointer arguments and globals. *)
 module Accesses =
 struct
-  type t = Cil.exp list -> (Access.t * Cil.exp list) list
+  type t = Cil.exp list -> (Access.t * Cil.exp list) list (** Maps the arguments to the accesses to what expressions point to: these are arguments and addresses of globals. *)
 
   (** Find all accesses which match the given parameters (kind, deep, atomic).
       If a parameter is not given, any value is considered matching.
@@ -133,7 +133,7 @@ type attr =
 (** Library function descriptor. *)
 type t = {
   special: Cil.exp list -> special; (** Conversion to {!type-special} using arguments. *)
-  accs: Accesses.t; (** Pointer arguments access specification. *)
+  accs: Accesses.t; (** Access specification of pointer arguments and globals. *)
   attrs: attr list; (** Attributes of function. *)
 }
 
