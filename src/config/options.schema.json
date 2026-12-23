@@ -1763,7 +1763,7 @@
           "properties": {
             "ignore": {
               "title": "sem.atexit.ignore",
-              "description": "Ignore atexit callbacks (unsound).",
+              "description": "Ignore atexit callbacks and functions with __attribute__((destructor)) (unsound).",
               "type": "boolean",
               "default": false
             }

@@ -488,12 +488,12 @@ let merge_parsed parsed =
   (* we use CIL to merge all inputs to ONE file *)
   let merged_AST =
     match parsed with
-    | [one] -> Cilfacade.callConstructors one
+    | [one] -> Cilfacade.callConstructors one |> Cilfacade.registerDestructors
     | [] ->
       raise (FrontendError "no files to analyze")
     | xs ->
       try
-        Cilfacade.getMergedAST xs |> Cilfacade.callConstructors
+        Cilfacade.getMergedAST xs |> Cilfacade.callConstructors |> Cilfacade.registerDestructors
       with Errormsg.Error ->
         raise (FrontendError "Errormsg.Error")
   in
