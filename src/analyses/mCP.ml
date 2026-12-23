@@ -507,6 +507,7 @@ struct
     let d, q = map_deadcode f @@ spec_list man.local in
     do_sideg man !sides;
     do_spawns man !spawns;
+    Option.may (fun lval -> emits := Events.SpecialResult lval :: !emits) r; (* Last event, because [emits] is in reverse order. *)
     do_splits man d !splits !emits;
     let d = do_emits man !emits d q in
     if q then raise Deadcode else d
