@@ -74,12 +74,12 @@ struct
     let uk_index_equal = Queries.must_be_equal ask in
     let lock_index ei ee x xs =
       match Exp.one_unknown_array_index x with
-      | Some (true, i, e) when uk_index_equal ei i ->
+      | Some (i, e) when uk_index_equal ei i ->
         PS.add (zero, ee, e) xs
       | _ -> xs
     in
     match Exp.one_unknown_array_index exp with
-    | Some (_, i, e) -> D.fold (lock_index i e) slocks (PS.empty ())
+    | Some (i, e) -> D.fold (lock_index i e) slocks (PS.empty ())
     | _ -> PS.empty ()
 
   let special man lval f arglist =
@@ -125,14 +125,15 @@ struct
     let should_print lp = not (is_empty lp)
   end
 
-  let add_per_element_access man e rw =
+  let add_per_element_access man e =
     (* Per-element returns a triple of exps, first are the "element" pointers,
        in the second and third positions are the respectively access and mutex.
        Access and mutex expressions have exactly the given "elements" as "prefixes".
 
        To know if a access-mutex pair matches our per-element pattern we listify
        the offset (adding dereferencing to our special offset type). Then we take
-       the longest common prefix till a dereference and check if the rest is "concrete".
+       the longest common prefix and check that the rest of the access has no dereference
+       and that the rest of the mutex is "concrete".
     *)
     let one_perelem (e,a,l) xs =
       (* ignore (printf "one_perelem (%a,%a,%a)\n" Exp.pretty e Exp.pretty a Exp.pretty l); *)
@@ -173,31 +174,33 @@ struct
         -> PS.fold one_lockstep a xs
       | _ -> xs
     in
-    let matching_exps =
-      Queries.ES.meet
-        (match man.ask (Queries.EqualSet e) with
-         | es when not (Queries.ES.is_top es || Queries.ES.is_empty es)
-           -> Queries.ES.add e es
-         | _ -> Queries.ES.singleton e)
-        (match man.ask (Queries.Regions e) with
-         | ls when not (Queries.LS.is_top ls || Queries.LS.is_empty ls)
-           -> let add_exp x xs =
-                try Queries.ES.add (Mval.Exp.to_cil_exp x) xs
-                with Lattice.BotValue -> xs
-           in begin
-             try Queries.LS.fold add_exp ls (Queries.ES.singleton e)
-             with Lattice.TopValue -> Queries.ES.top () end
-         | _ -> Queries.ES.singleton e)
+    let equal_exps =
+      match man.ask (Queries.EqualSet e) with
+      | es when not (Queries.ES.is_top es || Queries.ES.is_empty es)
+        -> Queries.ES.add e es
+      | _ -> Queries.ES.singleton e
     in
-    Queries.ES.fold do_lockstep matching_exps
-      (Queries.ES.fold do_perel matching_exps (A.empty ()))
+    (* The address of the only cell from which the accessed memory can be reached.
+       The region analysis separates the blocks of different array elements,
+       so such a block determines the index of its cell. If there are two cells, then it does not:
+       each thread may hold the mutex with the index of the cell that it uses. *)
+    let region_exps =
+      match man.ask (Queries.Regions e) with
+      | ls when not (Queries.LS.is_top ls) && Queries.LS.cardinal ls = 1
+        -> Queries.LS.fold (fun (v, o) -> Queries.ES.add (AddrOf (Var v, Offset.Exp.to_cil o))) ls (Queries.ES.empty ())
+      | _ -> Queries.ES.empty ()
+    in
+    Queries.ES.fold do_lockstep region_exps
+      (Queries.ES.fold do_lockstep equal_exps
+         (Queries.ES.fold do_perel equal_exps (A.empty ())))
 
   let access man (a: Queries.access) =
     match a with
-    | Point ->
+    | Point
+    | Memory {reach = true; _} -> (* the memory may be behind a pointer in the element that [exp] points to *)
       A.empty ()
     | Memory {exp = e; _} ->
-      add_per_element_access man e false
+      add_per_element_access man e
 end
 
 let _ =

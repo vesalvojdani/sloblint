@@ -67,7 +67,7 @@ type mustbeprotectedby = {mutex: LockDomain.MustLock.t; global: CilType.Varinfo.
 type mustprotectedvars = {mutex: LockDomain.MustLock.t; kind: ProtectionKind.t} [@@deriving ord, hash]
 type mustprotectinglocks = {global: CilType.Varinfo.t; kind: ProtectionKind.t} [@@deriving ord, hash]
 type access =
-  | Memory of {exp: CilType.Exp.t; var_opt: CilType.Varinfo.t option; kind: AccessKind.t} (** Memory location access (race). *)
+  | Memory of {exp: CilType.Exp.t; var_opt: CilType.Varinfo.t option; kind: AccessKind.t; reach: bool} (** Memory location access (race). If [reach], then the accessed memory may be reached from [exp] through further pointers. *)
   | Point (** Program point and state access (MHP), independent of memory location. *)
 [@@deriving ord, hash]
 type invariant_context = Invariant.context = {

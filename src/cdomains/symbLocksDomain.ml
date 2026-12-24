@@ -116,6 +116,13 @@ struct
 
   let star = Lval (Cil.var (Cilfacade.create_var (makeGlobalVar "*" intType)))
 
+  (** Split the address of an element of an array variable, or of a part of the element,
+      into the index and the address with {!star} for the index.
+      For example, [&a[i].f] is split into [i] and [&a[*].f].
+      Further indices must be constant.
+
+      A pointer that is read from the element, such as [a[i].p], is not split:
+      two elements may contain the same pointer, so the memory it points to does not determine the index. *)
   let rec one_unknown_array_index exp =
     let rec separate_fields_index o =
       match o with
@@ -127,31 +134,17 @@ struct
         | x -> x
     in
     match exp with
-    | Lval (Mem (Lval (Var v, io)),o) when conc o ->
-      begin match separate_fields_index io with
-        | Some (osf, ie, io) when conc io ->
-          Some (false, ie, Lval (Mem (Lval (Var v, osf (Index (star,io)))),o))
-        | _ ->
-          None
-      end
-    | Lval (Var v, io) ->
-      begin match separate_fields_index io with
-        | Some (osf, ie, o) when conc o ->
-          Some (false, ie, Lval (Var v, osf (Index (star,o))))
-        | _ ->
-          None
-      end
     | AddrOf (Var v, io) ->
       begin match separate_fields_index io with
         | Some (osf, ie, o) when conc o ->
-          Some (true, ie, AddrOf (Var v, osf (Index (star,o))))
+          Some (ie, AddrOf (Var v, osf (Index (star,o))))
         | _ ->
           None
       end
     | StartOf (Var v, io) ->
       begin match separate_fields_index io with
         | Some (osf, ie, o) when conc o ->
-          Some (true, ie, StartOf (Var v, osf (Index (star,o))))
+          Some (ie, StartOf (Var v, osf (Index (star,o))))
         | _ ->
           None
       end
@@ -200,6 +193,13 @@ struct
       | Index (e,o) -> EIndex e :: conv_o o
       | Field (f,o) -> EField f :: conv_o o
     in
+    (* The path of the memory at the given address: [*&x] is [x]. *)
+    let rec deref path =
+      match path with
+      | [] -> [EDeref]
+      | [EAddr] -> []
+      | x::xs -> x :: deref xs
+    in
     let rec helper exp =
       match exp with
       (* TODO: handle IndexPI like var_eq eq_set_clos? *)
@@ -216,11 +216,11 @@ struct
       | Imag _
       | AddrOfLabel _ -> raise NotSimpleEnough
       | Lval (Var v, os) -> EVar v :: conv_o os
-      | Lval (Mem e, os) -> helper e @ [EDeref] @ conv_o os
+      | Lval (Mem e, os) -> deref (helper e) @ conv_o os
       | AddrOf (Var v, os) -> EVar v :: conv_o os @ [EAddr]
-      | AddrOf (Mem e, os) -> helper e @ [EDeref] @ conv_o os @ [EAddr]
-      | StartOf (Var v, os) -> EVar v :: conv_o os @ [EAddr]
-      | StartOf (Mem e, os) -> helper e @ [EDeref] @ conv_o os @ [EAddr]
+      | AddrOf (Mem e, os) -> deref (helper e) @ conv_o os @ [EAddr]
+      | StartOf (Var v, os) -> EVar v :: conv_o os @ [EIndex zero; EAddr] (* the address of the first element *)
+      | StartOf (Mem e, os) -> deref (helper e) @ conv_o os @ [EIndex zero; EAddr]
       | CastE (_,_,e) -> helper e
     in
     try helper exp
@@ -236,9 +236,13 @@ struct
     | EAddr::xs     , Lval lv   -> fromEl xs (AddrOf lv)
     | _            ,             _ -> raise (Invalid_argument "")
 
+  (** The element that contains both the memory at address [a] and the lock at address [l], if there is one:
+      the object at the longest common prefix of the two access paths.
+      The memory must be a part of the element, because then it determines the element and its lock.
+      Memory that a pointer in the element points to does not: another element may contain the same pointer. *)
   let from_exps a l : t option =
     if M.tracing then M.tracel "symb_locks" "from_exps %a (%s) %a (%s)" d_plainexp a (ees_to_str (toEl a)) d_plainexp l (ees_to_str (toEl l));
-    let a, l = toEl a, toEl l in
+    let a, l = toEl (AddrOf (Mem a, NoOffset)), toEl l in
     (* ignore (printf "from_exps:\n %s\n %s\n" (ees_to_str a) (ees_to_str l)); *)
     (*let rec fold_left2 f a xs ys =
       match xs, ys with
@@ -249,7 +253,7 @@ struct
       match xs, x, y with
       | `Todo (zs,fs,gs), x::xs, y::ys when ee_equal x y -> fold_advance_prefix (`Todo (x :: zs,fs,gs)) xs ys
       | `Todo (zs,fs,gs), _, _
-      | `Done (zs,fs,gs), _, _ ->  `Done (zs,fs,List.rev y@gs)
+      | `Done (zs,fs,gs), _, _ ->  `Done (zs,List.rev x@fs,List.rev y@gs)
     in
     let dummy = integer 42 in
     let is_concrete =
@@ -263,11 +267,12 @@ struct
       in
       List.for_all is_concrete
     in
+    let is_part_of_element = List.for_all (function EDeref -> false | _ -> true) in
     try match fold_advance_prefix (`Todo ([],[],[])) a l with
       | `Done ([],_,_)
       | `Todo ([],_,_) -> None
       | `Todo (zs,xs,ys)
-      | `Done (zs,xs,ys) when is_concrete xs && is_concrete ys ->
+      | `Done (zs,xs,ys) when is_part_of_element xs && is_concrete ys ->
         (* ignore (printf " found: %s\n\n" (ees_to_str zs)); *)
         let elem = fromEl (List.rev (EAddr::zs)) dummy in
         Some (elem, fromEl a dummy, fromEl l dummy)
