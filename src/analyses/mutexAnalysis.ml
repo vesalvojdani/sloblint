@@ -146,11 +146,13 @@ struct
         M.warn "locking NULL mutex";
         man.local
       | StrPtr _
+      | NullOffset _
       | UnknownPtr -> man.local
 
     let remove' man ~warn (addr: Addr.t): D.t =
       match addr with
       | StrPtr _
+      | NullOffset _
       | UnknownPtr -> man.local
       | NullPtr ->
         if warn then

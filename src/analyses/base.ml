@@ -321,6 +321,22 @@ struct
       true
     | _ -> false
 
+  (** Adds offset [n], which is [n_bytes] in bytes if that is known, to [addr], which is null or null plus an offset.
+      The sum of null and an offset may also be an unknown pointer if null is the only address, because then the actual one is often just not known (e.g. assigned by assembly),
+      and if [sem.null-pointer.dereference] is [assume_top], because then there may be an object. *)
+  let add_to_null ~only_null (addr: Addr.t) n (n_bytes: Z.t option): AD.t =
+    match addr, n_bytes with
+    | NullOffset (Some from), Some _ -> AD.null_offset ~from n_bytes
+    | NullOffset _, _ -> if ID.equal_to Z.zero n = `Eq then AD.singleton addr else AD.top_ptr
+    | _, _ ->
+      let ad = AD.of_int n in
+      if AD.is_null ad then
+        ad
+      else if only_null || Option.is_none n_bytes || get_string "sem.null-pointer.dereference" <> "assume_none" then
+        AD.join ad (AD.null_offset n_bytes)
+      else
+        AD.null_offset n_bytes
+
   (* Evaluate binop for two abstract values: *)
   let evalbinop_base ~man (op: binop) (a1:value) (a2:value) (t:typ) :value =
     if M.tracing then M.tracel "eval" "evalbinop %a %a %a" d_binop op VD.pretty a1 VD.pretty a2;
@@ -328,7 +344,7 @@ struct
      * the integer domain operations. *)
     let bool_top ik = ID.(join (of_int ik Z.zero) (of_int ik Z.one)) in
     (* An auxiliary function for ptr arithmetic on array values. *)
-    let addToAddr n (addr:Addr.t) =
+    let addToAddr ~only_null n (addr:Addr.t) =
       let typeOffsetOpt o t =
         try
           Some (Cilfacade.typeOffset t o)
@@ -366,9 +382,21 @@ struct
           `Field(f, addToOffset n t' o)
         | `NoOffset -> `Index(IdxDom.lift n, `NoOffset)
       in
+      (* n in bytes instead of elements, if known *)
+      let n_bytes =
+        match Cil.unrollType t with
+        | TPtr (elem_t, _) ->
+          begin match IdxDom.to_int (IdxDom.lift n), Cilfacade.bytesSizeOf elem_t with
+            | Some n, elem_bytes -> Some Z.(n * of_int elem_bytes)
+            | None, _
+            | exception SizeOfError _ -> None
+          end
+        | _ -> None
+      in
       match addr with
       | Addr (x, o) -> AD.of_mval (x, addToOffset n (Some x.vtype) o)
-      | NullPtr -> AD.of_int n
+      | NullPtr
+      | NullOffset _ -> add_to_null ~only_null addr n n_bytes
       | UnknownPtr
       | StrPtr _ ->
         begin match ID.equal_to Z.zero n with
@@ -381,7 +409,7 @@ struct
       match op with
       (* For array indexing e[i] and pointer addition e + i we have: *)
       | IndexPI | PlusPI ->
-        Address (ad_concat_map (addToAddr n) p)
+        Address (ad_concat_map (addToAddr ~only_null:(AD.is_null p) n) p)
       (* Pointer subtracted by a value (e-i) is very similar *)
       (* Cast n to the (signed) ptrdiff_ikind, then add the its negated value. *)
       | MinusPI ->
@@ -389,7 +417,7 @@ struct
           let@ () = GobRef.wrap AnalysisState.executing_speculative_computations true in
           IdxDom.neg (IdxDom.lift n)
         in
-        Address (ad_concat_map (addToAddr n) p)
+        Address (ad_concat_map (addToAddr ~only_null:(AD.is_null p) n) p)
       | Mod -> Int (IdxDom.top ()) (* we assume that address is actually casted to int first*)
       | _ -> Address AD.top_ptr
     in
@@ -502,10 +530,13 @@ struct
   (* TODO: Use AddressDomain for queries *)
   (* We need the previous function with the varinfo carried along, so we can
    * map it on the address sets. *)
-  let add_offset_varinfo (o: Offs.t) (x: Addr.t): AD.t =
+  let add_offset_varinfo ?(only_null=false) (o: Offs.t) (x: Addr.t): AD.t =
     match x with
     | Addr m -> AD.of_mval (Addr.Mval.add_offset m o)
-    | NullPtr -> AD.of_int (Offs.to_index o)
+    | NullPtr
+    | NullOffset _ ->
+      let n = Offs.to_index o in
+      add_to_null ~only_null x n (IdxDom.to_int n)
     | UnknownPtr
     | StrPtr _ -> AD.singleton x (* TODO: what is right for StrPtr? *)
 
@@ -558,7 +589,8 @@ struct
   and get_addr ~man ?(top=VD.top ()) ?full (st: store) (addr: Addr.t) (exp:exp option) =
     match addr with
     | Addr.Addr mval -> get_mval ~man ?full st mval exp
-    | Addr.NullPtr ->
+    | Addr.NullPtr
+    | Addr.NullOffset _ ->
       begin match get_string "sem.null-pointer.dereference" with
         | "assume_none" -> VD.bot ()
         | "assume_top" -> top
@@ -1055,7 +1087,7 @@ struct
                 else
                   false
           end
-        | NullPtr | UnknownPtr -> true (* TODO: are these sound? *)
+        | NullPtr | NullOffset _ | UnknownPtr -> true (* TODO: are these sound? *)
         | _ -> false
       in
       (** Lookup value at base address [addr] with given offset [ofs]. *)
@@ -1166,7 +1198,7 @@ struct
               M.error ~category:M.Category.Behavior.Undefined.nullpointer_dereference ~tags:[CWE 476] "Must dereference NULL pointer";
               Checks.error Checks.Category.InvalidMemoryAccess "Must dereference NULL pointer"
             )
-            else if AD.may_be_null adr then (
+            else if AD.may_be_null adr || AD.may_be_null_offset adr then (
               AnalysisStateUtil.set_mem_safety_flag InvalidDeref;
               M.warn ~category:M.Category.Behavior.Undefined.nullpointer_dereference ~tags:[CWE 476] "May dereference NULL pointer";
               Checks.warn Checks.Category.InvalidMemoryAccess "May dereference NULL pointer"
@@ -1183,7 +1215,7 @@ struct
               Checks.warn Checks.Category.InvalidMemoryAccess "lval %a points to a non-local variable. Invalid pointer dereference may occur" d_lval lval
             )
           );
-          ad_concat_map (add_offset_varinfo (convert_offset ~man st ofs)) adr
+          ad_concat_map (add_offset_varinfo ~only_null:(AD.is_null adr) (convert_offset ~man st ofs)) adr
         | _ ->
           M.debug ~category:Analyzer "Failed evaluating %a to lvalue" d_lval lval;
           AD.unknown_ptr
@@ -2322,6 +2354,7 @@ struct
     in
     let has_non_zero_offset = AD.exists (function
         | Addr (_,o) -> Offs.cmp_zero_offset o <> `MustZero
+        | NullOffset _ -> true
         | _ -> false)
     in
     match eval_rv_address ~man man.local ptr with

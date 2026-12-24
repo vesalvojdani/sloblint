@@ -45,7 +45,7 @@ struct
     match e with
     | Events.Lock l ->
       Arg.add man l (* add all locks, including blob and unknown *)
-    | Events.Unlock UnknownPtr ->
+    | Events.Unlock (UnknownPtr | NullOffset _) ->
       man.local (* don't remove any locks, including unknown itself *)
     | Events.Unlock Addr (v, _) when man.ask (IsMultiple v) ->
       man.local (* don't remove non-unique lock *)
@@ -72,13 +72,13 @@ struct
 
   let event man e oman =
     match e with
-    | Events.Lock (UnknownPtr, _) ->
+    | Events.Lock ((UnknownPtr | NullOffset _), _) ->
       man.local (* don't add unknown lock *)
     | Events.Lock (Addr (v, _), _) when man.ask (IsMultiple v) ->
       man.local (* don't add non-unique lock *)
     | Events.Lock l ->
       Arg.add man l (* add definite lock or none in parallel if ambiguous *)
-    | Events.Unlock UnknownPtr ->
+    | Events.Unlock (UnknownPtr | NullOffset _) ->
       Arg.remove_all man (* remove all locks *)
     | Events.Unlock l ->
       Arg.remove man l (* remove definite lock or all in parallel if ambiguous (blob lock is never added) *)

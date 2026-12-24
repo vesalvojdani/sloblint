@@ -332,7 +332,8 @@ let lift_lock (ask: Q.ask) f st (addr: LockDomain.Addr.t) =
      2. MutexAnalysis.Spec.Arg.add
      3. LockDomain.MustLocksetRW.add_mval_rw *)
   match addr with
-  | UnknownPtr -> st
+  | UnknownPtr
+  | NullOffset _ -> st
   | Addr (v, _) when not (BaseUtil.is_globally_unique ask v) -> st
   | Addr mv when LockDomain.Mval.is_definite mv -> f st (LockDomain.MustLock.of_mval mv)
   | Addr _
@@ -346,7 +347,8 @@ let lift_unlock (ask: Q.ask) f st (addr: LockDomain.Addr.t) =
      3. MutexAnalysis.Spec.Arg.remove_all
      4. LockDomain.MustLocksetRW.remove_mval_rw *)
   match addr with
-  | UnknownPtr ->
+  | UnknownPtr
+  | NullOffset _ ->
     LockDomain.MustLockset.fold (fun ml st ->
         (* call privatization's unlock only with definite lock *)
         f st ml
