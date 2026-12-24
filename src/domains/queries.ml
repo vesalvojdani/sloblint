@@ -91,6 +91,7 @@ end
 type _ t =
   | EqualSet: exp -> ES.t t
   | MayPointTo: exp -> AD.t t
+  | MayAccess: exp -> AD.t t (** Addresses that are accessed where the pointer is dereferenced. Like {!MayPointTo}, but if [sem.null-pointer.dereference] is [assume_none], null is dropped before an offset is added. *)
   | ReachableFrom: exp -> AD.t t
   | ReachableUkTypes: exp -> TS.t t
   | Regions: exp -> LS.t t
@@ -178,6 +179,7 @@ struct
     | EqualSet _ -> (module ES)
     | CondVars _ -> (module ES)
     | MayPointTo _ -> (module AD)
+    | MayAccess _ -> (module AD)
     | ReachableFrom _ -> (module AD)
     | Regions _ -> (module LS)
     | MustLockset -> (module LockDomain.MustLockset)
@@ -258,6 +260,7 @@ struct
     | EqualSet _ -> ES.top ()
     | CondVars _ -> ES.top ()
     | MayPointTo _ -> AD.top ()
+    | MayAccess _ -> AD.top ()
     | ReachableFrom _ -> AD.top ()
     | Regions _ -> LS.top ()
     | MustLockset -> LockDomain.MustLockset.top ()
@@ -351,6 +354,7 @@ struct
       match a, b with
       | Any (EqualSet e1), Any (EqualSet e2) -> CilType.Exp.compare e1 e2
       | Any (MayPointTo e1), Any (MayPointTo e2) -> CilType.Exp.compare e1 e2
+      | Any (MayAccess e1), Any (MayAccess e2) -> CilType.Exp.compare e1 e2
       | Any (ReachableFrom e1), Any (ReachableFrom e2) -> CilType.Exp.compare e1 e2
       | Any (ReachableUkTypes e1), Any (ReachableUkTypes e2) -> CilType.Exp.compare e1 e2
       | Any (Regions e1), Any (Regions e2) -> CilType.Exp.compare e1 e2
@@ -414,6 +418,7 @@ struct
   let rec hash_arg = function
     | Any (EqualSet e) -> CilType.Exp.hash e
     | Any (MayPointTo e) -> CilType.Exp.hash e
+    | Any (MayAccess e) -> CilType.Exp.hash e
     | Any (ReachableFrom e) -> CilType.Exp.hash e
     | Any (ReachableUkTypes e) -> CilType.Exp.hash e
     | Any (Regions e) -> CilType.Exp.hash e
@@ -468,6 +473,7 @@ struct
   let rec pretty () = function
     | Any (EqualSet e) -> Pretty.dprintf "EqualSet %a" CilType.Exp.pretty e
     | Any (MayPointTo e) -> Pretty.dprintf "MayPointTo %a" CilType.Exp.pretty e
+    | Any (MayAccess e) -> Pretty.dprintf "MayAccess %a" CilType.Exp.pretty e
     | Any (ReachableFrom e) -> Pretty.dprintf "ReachableFrom %a" CilType.Exp.pretty e
     | Any (ReachableUkTypes e) -> Pretty.dprintf "ReachableUkTypes %a" CilType.Exp.pretty e
     | Any (Regions e) -> Pretty.dprintf "Regions %a" CilType.Exp.pretty e
