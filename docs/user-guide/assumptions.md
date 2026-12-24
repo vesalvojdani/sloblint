@@ -88,7 +88,8 @@ _NB! This list is likely incomplete._
     - rebuilt from a pointer difference,
     - stored as an integer, read back and added to a pointer variable that is null, instead of cast,
     - copied in pieces smaller than a pointer (a hand-written `memcpy`) from one heap block to another, by way of a variable or a buffer of numbers (`c = *p; *q = c`), or through a pointer to another structure type (`q->bytes[i] = p->bytes[i]`),
-    - stored as an integer and read as a pointer, or the converse, where only a `void` pointer, a character pointer to a heap block or a pointer to another structure type hides that the memory is used with two types, or
+    - stored as an integer and read as a pointer, or the converse, where only a `void` pointer, a character pointer to a heap block or a pointer to another structure type hides that the memory is used with two types,
+    - copied by `memcpy` through character pointers from a pointer member to a number member of another structure of the same type, or
     - printed as text and parsed back (`sprintf` with `%p`, then `sscanf`).
 
     An address that is stored as an integer and converted back with a cast of the integer or of the pointer to it, a union or `memcpy` is followed.

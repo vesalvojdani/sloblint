@@ -294,34 +294,41 @@ struct
         ) (Names.names n)
     | o -> let o = element_type o in to_pointers o || to_numbers o
 
-  (* The type of the object of a [t] that [size] bytes at offset [o] belong to, or of its elements if it is an array: the
-     smallest object that begins there and has the size. If the member at [o] is too small or the size is unknown, then it is
-     the largest object there, because the address of a first member may be that of its struct (see [may_step_over_pointers]). *)
+  (* The type of an object of the variable type [t] that contains [size] bytes at offset [o], or of its elements if it is an
+     array: the smallest one that begins at the address, if the bytes fit into the member there, and otherwise the variable.
+     If the size or the index in an array of characters is unknown, then the bytes are taken to stay in the array, unless
+     its address may be that of the struct around it (see [may_step_over_pointers]). *)
   let copied_type size t o =
-    let fits t = match size with
-      | Some n -> (try Z.leq (Z.mul n (Z.of_int 8)) (Z.of_int (bitsSizeOf t)) with SizeOfError _ -> false)
+    let fits start t = match size with
+      | Some n -> (try Z.leq (Z.mul (Z.add start n) (Z.of_int 8)) (Z.of_int (bitsSizeOf t)) with SizeOfError _ -> false)
       | None -> false
     in
+    let is_array t = match unrollType t with TArray _ -> true | _ -> false in
+    let holds_characters t = match unrollType t with TArray (t, _, _) -> Cilfacade.isCharType t | _ -> false in
     let rec smallest t = match element_type t with
-      | TComp ({ cstruct = true; cfields = f :: _; _ }, _) when fits f.ftype -> smallest f.ftype
+      | TComp ({ cstruct = true; cfields = f :: _; _ }, _) when fits Z.zero f.ftype -> smallest f.ftype
       | t -> t
     in
-    let rec largest t o = match unrollType t, o with
-      | TArray (t, _, _), `Index (_, o) when not (at_start o) -> largest t o
-      | _, `Field (f, o') when not (at_start o) -> largest f.ftype o'
-      | _ -> element_type t
-    in
-    (* [None] for an index in an object that is no array: the address was moved out of the object *)
+    (* The member at [o] with the byte in it, if it is known. [None] if arithmetic on a pointer to characters has left the
+       object: for an index outside of the array or in an object that is no array. *)
     let rec member t o = match unrollType t, o with
-      | _, `NoOffset | TArray _, `Index (_, `NoOffset) -> Some t
+      | _, `NoOffset -> Some (t, Some Z.zero)
+      | TArray (e, _, _), `Index (i, `NoOffset) ->
+        (match PreValueDomain.IndexDomain.to_int i, bitsSizeOf e / 8, bitsSizeOf t / 8 with
+         | Some i, element, array ->
+           let start = Z.mul i (Z.of_int element) in
+           if Z.sign start < 0 || Z.geq start (Z.of_int array) then None else Some (t, Some start)
+         | None, _, _ -> Some (t, None)
+         | exception SizeOfError _ -> Some (t, None))
       | TArray (t, _, _), `Index (_, o) -> member t o
       | _, `Index _ -> None
       | _, `Field (f, o) -> member f.ftype o
     in
     match member t o with
-    | None -> element_type t
-    | Some m when fits m -> smallest m
-    | Some _ -> largest t o
+    | Some (m, Some start) when fits start m -> if is_array m then element_type m else smallest m
+    | Some (m, start) when holds_characters m && not (at_start o) && (Option.is_none size || Option.is_none start && fits Z.zero m) ->
+      element_type m
+    | _ -> element_type t
 
   (* Can [memcpy] of [size] bytes from pointer [src] with names [m] to pointer [dest] with names [n] make pointers from numbers,
      or numbers from private pointers? Behind a [void *] a variable has its own type and a new block an unknown one; as
