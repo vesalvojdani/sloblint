@@ -33,7 +33,7 @@ struct
 
   let do_access (man: (D.t, G.t, C.t, V.t) man) (kind:AccessKind.t) (atomic:bool) (reach:bool) (e:exp) =
     if M.tracing then M.trace "access" "do_access %a %a %B" d_exp e AccessKind.pretty kind reach;
-    let reach_or_mpt: _ Queries.t = if reach then ReachableFrom e else MayPointTo e in
+    let reach_or_mpt: _ Queries.t = if reach then ReachableFrom e else MayAccess e in
     let ad = man.ask reach_or_mpt in
     man.emit (Access {exp=e; ad; kind; atomic; reach})
 
