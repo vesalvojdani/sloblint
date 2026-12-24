@@ -137,19 +137,30 @@ module SidesPP : S =
   end
 
 (** If there already was a `side x y d` that changed rho[y] and now again, we make y a wpoint.
-    x caused more than one update to y. >=3 partial context calls will be precise since sides come from different x. TODO this has 8 instead of 5 phases of `solver` for side_cycle.c *)
+    x caused more than one update to y. >=3 partial context calls will be precise since sides come from different x. TODO this has 8 instead of 5 phases of `solver` for side_cycle.c
+
+    If the contexts depend on y, each update of y may come from an x with a new context, so this alone does not guarantee termination.
+    Therefore, y is also made a wpoint when side-effects from the program point of x have changed rho[y] in [solvers.td3.side_widen_contexts] contexts.
+    Then, more partial context calls than this are not precise. *)
 module Sides : S =
   functor (S:EqConstrSys) ->
   functor (HM:Hashtbl.S with type key = S.v) ->
   functor (VS:Set.S with type elt = S.v) ->
   struct
-    type data = unit
+    type data = int (** [solvers.td3.side_widen_contexts] *)
 
-    let create_data _ _ = ()
+    let create_data _ _ = GobConfig.get_int "solvers.td3.side_widen_contexts"
     let notify_side _ _ _ = ()
     let record_destabilized_vs = false
     let veto_widen state called old_sides x y = false
-    let should_mark_wpoint state called old_sides x y _ = match x with | Some(x) -> VS.mem x old_sides | None -> true
+    let should_mark_wpoint max_contexts called old_sides x y _ = match x with
+      | Some x ->
+        VS.mem x old_sides || (
+          let n = S.Var.node x in
+          let same_node v acc = if Node.equal (S.Var.node v) n then acc + 1 else acc in
+          max_contexts > 0 && VS.cardinal old_sides >= max_contexts && VS.fold same_node old_sides 0 >= max_contexts
+        )
+      | None -> true
   end
 
 (* TODO: The following two don't check if a vs got destabilized which may be a problem. *)
