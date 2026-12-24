@@ -254,6 +254,12 @@ struct
 
   include Lattice.NoBotTop
 
+  (** Whether an index is bottom, so there is no such offset. The {!meet} of offsets with different indices is one. *)
+  let rec is_bot = function
+    | `NoOffset -> false
+    | `Field (_, o) -> is_bot o
+    | `Index (i, o) -> Idx.is_bot i || is_bot o
+
   let pretty_diff () (x,y) =
     Pretty.dprintf "%s: %a not equal %a" (name ()) pretty x pretty y
 end
