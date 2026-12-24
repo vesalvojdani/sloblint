@@ -149,9 +149,16 @@ struct
 
        To find if this pattern matches, we try to separate the base variable and
        the index from both -- access exp and mutex exp. We check if indexes match
-       and the rest is concrete. Then replace the common index with *. *)
+       and the rest is concrete. Then replace the common index with *.
+
+       The lock of another thread with the same variable and index is the same mutex
+       only if the variable is one object for all threads. Every activation of a
+       function has its own locals, and every thread has its own thread-local variables,
+       for which [IsMultiple] holds. *)
     let one_lockstep (_,a,m) xs =
       match m with
+      | AddrOf (Var v,_) when not v.vglob || man.ask (Queries.IsMultiple v) ->
+        xs
       | AddrOf (Var v,o) ->
         let lock = ILock.of_mval (v, o) in
         A.add (`Right lock) xs
