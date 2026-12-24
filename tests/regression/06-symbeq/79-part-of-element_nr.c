@@ -46,10 +46,11 @@ void *t_fun(void *arg) {
 
 int main(void) {
   pthread_t id1, id2;
-  struct elem *p = calloc(1, sizeof(struct elem));
-  pthread_mutex_init(&p->m, NULL);
+  struct elem *p;
   cells[0] = malloc(sizeof(struct data));
   cells[1] = malloc(sizeof(struct data));
+  p = calloc(1, sizeof(struct elem));
+  pthread_mutex_init(&p->m, NULL);
   pthread_create(&id1, NULL, t_fun, p);
   pthread_create(&id2, NULL, t_fun, p);
   pthread_join(id1, NULL);
