@@ -1,7 +1,7 @@
 (** Stateless symbolic comparison expression analysis ([expRelation]). *)
 
 (** An analysis specification to answer questions about how two expressions relate to each other.   *)
-(** Currently this works purely syntactically on the expressions, and only for {m =_{must}}. *)
+(** Currently this works syntactically on the expressions; only comparisons of {m x} with {m x + c} also need the bounds of {m x}. *)
 (** Does not keep state, this is only formulated as an analysis to integrate well into the framework.  *)
 
 open GoblintCil
@@ -47,6 +47,20 @@ struct
 
   let isFloat e = Cilfacade.isFloatType (Cilfacade.typeOf e)
 
+  (** Whether [x + c], computed in the integer type [t], is in the range of [t] for all values of [x].
+      With [sem.int.signed_overflow] set to [assume_none], this is assumed for signed types. *)
+  let sum_in_range man t x c =
+    let ik = Cilfacade.get_ikind t in
+    IntDomain.should_ignore_overflow ik ||
+    match man.ask (Queries.EvalInt (Lval x)) with
+    | `Lifted v ->
+      let fits = function
+        | Some bound -> fitsInInt ik (Z.add bound c)
+        | None -> false
+      in
+      fits (IntDomain.IntDomTuple.minimal v) && fits (IntDomain.IntDomTuple.maximal v)
+    | _ -> false
+
   let query man (type a) (q: a Queries.t): a Queries.result =
     let lvalsEq l1 l2 = CilType.Lval.equal l1 l2 in (* == would be wrong here *)
     match q with
@@ -56,13 +70,13 @@ struct
       begin
         (* Compare the cilint first in the hope that it is cheaper than the LVal comparison *)
         match e1, e2 with
-        | BinOp(PlusA, Lval l1, Const(CInt(i,_,_)), _), Lval l2 when (Z.compare i Z.zero > 0 && lvalsEq l1 l2) ->
+        | BinOp(PlusA, Lval l1, Const(CInt(i,_,_)), t'), Lval l2 when (Z.compare i Z.zero > 0 && lvalsEq l1 l2 && sum_in_range man t' l1 i) ->
           Queries.ID.of_bool (Cilfacade.get_ikind t) false  (* c > 0 => (! x+c < x) *)
-        | Lval l1, BinOp(PlusA, Lval l2, Const(CInt(i,_,_)), _) when (Z.compare i Z.zero < 0 && lvalsEq l1 l2) ->
+        | Lval l1, BinOp(PlusA, Lval l2, Const(CInt(i,_,_)), t') when (Z.compare i Z.zero < 0 && lvalsEq l1 l2 && sum_in_range man t' l1 i) ->
           Queries.ID.of_bool (Cilfacade.get_ikind t) false  (* c < 0 => (! x < x+c )*)
-        | BinOp(MinusA, Lval l1, Const(CInt(i,_,_)), _), Lval l2 when (Z.compare i Z.zero < 0 && lvalsEq l1 l2) ->
+        | BinOp(MinusA, Lval l1, Const(CInt(i,_,_)), t'), Lval l2 when (Z.compare i Z.zero < 0 && lvalsEq l1 l2 && sum_in_range man t' l1 (Z.neg i)) ->
           Queries.ID.of_bool (Cilfacade.get_ikind t) false  (* c < 0 => (! x-c < x) *)
-        | Lval l1, BinOp(MinusA, Lval l2, Const(CInt(i,_,_)), _) when (Z.compare i Z.zero > 0 && lvalsEq l1 l2) ->
+        | Lval l1, BinOp(MinusA, Lval l2, Const(CInt(i,_,_)), t') when (Z.compare i Z.zero > 0 && lvalsEq l1 l2 && sum_in_range man t' l1 (Z.neg i)) ->
           Queries.ID.of_bool (Cilfacade.get_ikind t) false  (* c > 0 => (! x < x-c) *)
         | _ ->
           Queries.ID.top ()
