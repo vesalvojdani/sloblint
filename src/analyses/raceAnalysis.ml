@@ -319,7 +319,7 @@ struct
       let module AD = Queries.AD in
       let part_access (vo:varinfo option): MCPAccess.A.t =
         (*partitions & locks*)
-        Obj.obj (oman.ask (PartAccess (Memory {exp; var_opt=vo; kind})))
+        Obj.obj (oman.ask (PartAccess (Memory {exp; var_opt=vo; kind; reach})))
       in
       let node = man.prev_node in
       let add_access conf voffs =
@@ -386,7 +386,7 @@ struct
       let atomic = false in
       let node = man.prev_node in
       let vo = Some f in
-      let acc = Obj.obj (man.ask (PartAccess (Memory {exp; var_opt=vo; kind}))) in
+      let acc = Obj.obj (man.ask (PartAccess (Memory {exp; var_opt=vo; kind; reach=false}))) in
       side_access man {conf; kind; atomic; node; exp; acc} ((`Var f), `NoOffset) ;
     );
     man.local
