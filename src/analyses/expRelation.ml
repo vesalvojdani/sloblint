@@ -1,7 +1,7 @@
 (** Stateless symbolic comparison expression analysis ([expRelation]). *)
 
 (** An analysis specification to answer questions about how two expressions relate to each other.   *)
-(** Currently this works purely syntactically on the expressions, and only for {m =_{must}}. *)
+(** Currently this works syntactically on the expressions; only comparisons of {m x} with {m x + c} also need the bounds of {m x}. *)
 (** Does not keep state, this is only formulated as an analysis to integrate well into the framework.  *)
 
 open GoblintCil
