@@ -289,6 +289,7 @@ struct
     | `NothingToRefine ->
       if M.tracing then M.traceu "invariant" "Nothing to refine.";
       st
+    | exception Cilfacade.TypeOfError _ (* The offset of an address does not have to follow the types, e.g. if an object is stored in an array of another type. *)
     | `NotUnderstood ->
       if M.tracing then M.traceu "invariant" "Doing nothing.";
       M.debug ~category:Analyzer "Invariant failed: expression \"%a\" not understood." d_exp exp;
