@@ -239,15 +239,16 @@ struct
     | TComp (ci, _) -> List.exists (fun f -> holds_pointer f.ftype) ci.cfields
     | _ -> false
 
+  (* Does offset [o] consist of first members and indices only? *)
+  let rec at_start = function
+    | `NoOffset -> true
+    | `Index (_, o) -> at_start o
+    | `Field (f, o) -> (not f.fcomp.cstruct || CilType.Fieldinfo.equal f (List.hd f.fcomp.cfields)) && at_start o
+
   (* May a pointer that [base] takes for the address of the sub-object [o] of a [t] step over memory that holds pointers?
      A cast from a pointer to a struct gives the address of its first member, in [base] as well, so the address of a first
      member may be that of the struct. *)
   let rec may_step_over_pointers t o =
-    let rec at_start = function
-      | `NoOffset -> true
-      | `Index (_, o) -> at_start o
-      | `Field (f, o) -> (not f.fcomp.cstruct || CilType.Fieldinfo.equal f (List.hd f.fcomp.cfields)) && at_start o
-    in
     at_start o && holds_pointer t || match unrollType t, o with
     | TArray (t, _, _), `Index (_, o) -> may_step_over_pointers t o
     | _, `Index (_, o) -> may_step_over_pointers t o
@@ -293,13 +294,50 @@ struct
         ) (Names.names n)
     | o -> let o = element_type o in to_pointers o || to_numbers o
 
-  (* Can [memcpy] from pointer [src] with names [m] to pointer [dest] with names [n] make pointers from numbers, or numbers from
-     private pointers? Behind a [void *] a variable has its own type and a new block an unknown one; as destination the
-     block is taken to have the type of the source. *)
-  let copies_as_number l dest n src m =
-    let types e n = match original_target e with
-      | t when isVoidType t -> (if Names.has_bullet n then [voidType] else []) @ List.map (fun x -> element_type (Name.type_of x)) (Names.names n)
-      | t -> [element_type t]
+  (* The type of the object of a [t] that [size] bytes at offset [o] belong to, or of its elements if it is an array: the
+     smallest object that begins there and has the size. If the member at [o] is too small or the size is unknown, then it is
+     the largest object there, because the address of a first member may be that of its struct (see [may_step_over_pointers]). *)
+  let copied_type size t o =
+    let fits t = match size with
+      | Some n -> (try Z.leq (Z.mul n (Z.of_int 8)) (Z.of_int (bitsSizeOf t)) with SizeOfError _ -> false)
+      | None -> false
+    in
+    let rec smallest t = match element_type t with
+      | TComp ({ cstruct = true; cfields = f :: _; _ }, _) when fits f.ftype -> smallest f.ftype
+      | t -> t
+    in
+    let rec largest t o = match unrollType t, o with
+      | TArray (t, _, _), `Index (_, o) when not (at_start o) -> largest t o
+      | _, `Field (f, o') when not (at_start o) -> largest f.ftype o'
+      | _ -> element_type t
+    in
+    (* [None] for an index in an object that is no array: the address was moved out of the object *)
+    let rec member t o = match unrollType t, o with
+      | _, `NoOffset | TArray _, `Index (_, `NoOffset) -> Some t
+      | TArray (t, _, _), `Index (_, o) -> member t o
+      | _, `Index _ -> None
+      | _, `Field (f, o) -> member f.ftype o
+    in
+    match member t o with
+    | None -> element_type t
+    | Some m when fits m -> smallest m
+    | Some _ -> largest t o
+
+  (* Can [memcpy] of [size] bytes from pointer [src] with names [m] to pointer [dest] with names [n] make pointers from numbers,
+     or numbers from private pointers? Behind a [void *] a variable has its own type and a new block an unknown one; as
+     destination the block is taken to have the type of the source. Behind a pointer to characters a variable also has its
+     own type, but a block is taken to hold characters (item 7 in docs/user-guide/assumptions.md). *)
+  let copies_as_number man l ~size dest n src m =
+    let size = Queries.ID.unlift_opt Queries.ID.I.maximal (man.ask (Queries.EvalInt size)) in
+    let own_types n = List.map (fun x -> element_type (Name.type_of x)) (Names.names n) in
+    let types e n = match element_type (original_target e) with
+      | t when isVoidType t -> (if Names.has_bullet n then [voidType] else []) @ own_types n
+      | t when Cilfacade.isCharType t ->
+        Queries.AD.fold (fun a ts -> match a with
+            | Addr (v, o) when not (man.ask (Queries.IsAllocVar v)) -> copied_type size v.vtype o :: ts
+            | UnknownPtr -> t :: own_types n @ ts
+            | _ -> t :: ts) (man.ask (Queries.MayPointTo e)) []
+      | t -> [t]
     in
     let from_private = is_private l m in
     let converts td ts = not (isVoidType td || Name.same_type td ts) && (holds_pointer td || from_private && (holds_pointer ts || isVoidType ts)) in
@@ -493,9 +531,15 @@ struct
     let t = Cilfacade.typeOfLval lv in
     let region lv = addr_names l man.local lv in
     let from_shared_memory () = let n = names l man.local rval in has_unknown n && Names.is_empty (without_unknown n) in
-    (* memory other than [*p] is accessed by its declared type *)
+    (* Memory other than [*p] is accessed by its declared type, except for an element of an array of bytes: the address of
+       a pointer may have been cast to a pointer to the array. *)
+    let rec is_element = function Index (_, o) -> o = NoOffset || is_element o | NoOffset | Field _ -> false in
+    let is_in_byte_array = function
+      | Mem p, o -> is_element o && Cilfacade.isCharType (element_type (pointee (Cilfacade.typeOf p)))
+      | _ -> false
+    in
     let targets = function
-      | Mem p, NoOffset -> man.ask (Queries.MayPointTo p)
+      | (Mem p, o) as lv when o = NoOffset || is_in_byte_array lv -> man.ask (Queries.MayPointTo p)
       | _ -> Queries.AD.empty ()
     in
     let is_heap v = man.ask (Queries.IsAllocVar v) in
@@ -514,7 +558,7 @@ struct
         | _ -> false) (targets lv))
     in
     let is_byte_into_heap () =
-      is_untyped lv && not (is_large t) && Queries.AD.exists (function Addr (v, _) -> is_heap v | UnknownPtr -> true | _ -> false) (targets lv)
+      (is_untyped lv || is_in_byte_array lv) && not (is_large t) && Queries.AD.exists (function Addr (v, _) -> is_heap v | UnknownPtr -> true | _ -> false) (targets lv)
     in
     let is_tracked = function Var x, _ -> tracked x | _ -> false in
     let report () =
@@ -733,10 +777,10 @@ struct
       [#threadret]). *)
   let special_links man l d (special: LibraryDesc.special) =
     match special with
-    | Memcpy { dest; src; _ } ->
+    | Memcpy { dest; src; n = size } ->
       let n = names l d dest and m = names l d src in
       let both = cut_closed l Name.to_var (Names.join n m) in
-      link man d (if copies_as_number l dest n src m then with_unknown both else both)
+      link man d (if copies_as_number man l ~size dest n src m then with_unknown both else both)
     | ThreadJoin { ret_var; _ } when not (isZero (Cil.constFold true ret_var)) ->
       link man d (Names.join (deref l d ret_var) (threadret_set ()))
     | ThreadExit { ret_val } -> link man d (Names.join (names l d ret_val) (threadret_set ()))
