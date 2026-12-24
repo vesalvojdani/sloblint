@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] expRelation
+// PARAM: --set ana.activated[+] expRelation --set sem.int.signed_overflow assume_none
 #include <goblint.h>
 #include <stddef.h>
 
