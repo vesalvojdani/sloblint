@@ -392,6 +392,20 @@ struct
     | StartOf (Var v,_) ->  Some (ask.f (Queries.IsMultiple v)) (* Taking an address of a global is fine*)
     | StartOf lv -> Some false (* TODO: sound?! *)
 
+  (** Whether the evaluation of [e] may read a global (see {!is_global_var}): as the value of [e] or as a pointer or an index in [e]. *)
+  let reads_global (ask: Queries.ask) e =
+    let visitor = object
+      inherit nopCilVisitor
+      method! vexpr e =
+        match e with
+        | Lval _ when is_global_var ask e <> Some false -> raise Stdlib.Exit
+        | _ -> DoChildren
+    end
+    in
+    match visitCilExpr visitor e with
+    | _ -> false
+    | exception Stdlib.Exit -> true
+
   (* Set given lval equal to the result of given expression. On doubt do nothing. *)
   let add_eq ask (lv:lval) (rv:Exp.t) st =
     let rv = normalize_exp rv in
@@ -402,9 +416,9 @@ struct
       M.tracel "var_eq" "add_eq is_global_var %a = %B" d_plainexp rv (is_global_var ask rv = Some false);
       M.tracel "var_eq" "add_eq type %a = %B" d_plainlval lv (isIntegralType lvt || isPointerType lvt);
     );
-    if is_global_var ask (Lval lv) = Some false
+    if not (reads_global ask (Lval lv)) (* equalities are not removed when a global changes, see may_change *)
     && interesting rv
-    && is_global_var ask rv = Some false
+    && is_global_var ask rv = Some false && not (reads_global ask rv)
     && (isIntegralType lvt || isPointerType lvt)
     then D.add_eq (rv,Lval lv) st
     else st
