@@ -67,6 +67,7 @@ struct
   let narrow = merge Offs.narrow
 
   include Lattice.NoBotTop
+  let is_bot (_, o) = Offs.is_bot o
 
   let pretty_diff () (x,y) =
     Pretty.dprintf "%s: %a not equal %a" (name ()) pretty x pretty y

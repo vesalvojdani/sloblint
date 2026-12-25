@@ -127,6 +127,9 @@ struct
   let narrow = merge Mval.narrow SD.meet
 
   include Lattice.NoBotTop
+  let is_bot = function
+    | Addr x -> Mval.is_bot x
+    | _ -> false
 
   let pretty_diff () (x,y) = Pretty.dprintf "%s: %a not leq %a" (name ()) pretty x pretty y
 end
