@@ -132,6 +132,7 @@ struct
   let get_addr_offset typ (addr: ValueDomain.Addr.t) =
     match addr with
     | Addr (_, offs) -> PreValueDomain.Offs.to_index ~typ offs
+    | NullOffset _
     | UnknownPtr -> IndexDomain.top () (* TODO: does this make sense? *)
     | NullPtr
     | StrPtr _ -> IndexDomain.bot () (* TODO: do these make sense? *)

@@ -168,7 +168,7 @@ struct
           match addr with
           | ValueDomain.Addr.Addr mval ->
             D.join acc (assign_to_global_wrapper ask getg sideg st (ValueDomain.Addr.Mval.to_cil mval) f)
-          | UnknownPtr | NullPtr | StrPtr _ ->
+          | UnknownPtr | NullPtr | NullOffset _ | StrPtr _ ->
             D.join acc st (* Ignore assign *)
         ) ad (D.bot ())
     (* Ignoring all other assigns *)

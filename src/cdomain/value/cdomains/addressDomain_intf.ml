@@ -6,6 +6,10 @@ sig
     type t =
       | Addr of Mval.t (** Pointer to mvalue. *)
       | NullPtr (** NULL pointer. *)
+      | NullOffset of int option
+      (** [NULL] pointer plus a non-zero offset in bytes ([None] if it is any such offset).
+          It is not [NULL], but dereferencing it is like dereferencing [NULL].
+          If an object could be there, then an address set contains {!UnknownPtr} as well. *)
       | UnknownPtr (** Unknown pointer. Could point to globals, heap and escaped variables. *)
       | StrPtr of StringDomain.t (** String literal pointer. [StrPtr None] abstracts any string pointer *)
     include Printable.S with type t := t (** @closed *)
@@ -65,6 +69,7 @@ sig
 
       - Each {!Addr}, modulo precise index expressions in the offset, is a sublattice with ordering induced by {!Mval}.
       - {!NullPtr} is a singleton sublattice.
+      - Each {!NullOffset} is a singleton sublattice.
       - {!UnknownPtr} is a singleton sublattice.
       - If [ana.base.strings.domain] is disjoint, then each {!StrPtr} is a singleton sublattice. Otherwise, all {!StrPtr} are together in one sublattice with flat ordering. *)
   module AddressLattice (Mval: Mval.Lattice):
@@ -105,6 +110,10 @@ sig
     val null_ptr: t
     (** Address set containing only the [NULL] pointer. *)
 
+    val null_offset: ?from:int -> Z.t option -> t
+    (** Address set of [NULL] plus [from] (by default 0) plus the given offset, both in bytes ([None] if it is any non-zero offset).
+        It contains the unknown pointer as well if there could be an object, i.e. unless the sum is smaller than a page. *)
+
     val unknown_ptr: t
     (** Address set containing the unknown pointer, which is non-[NULL]. *)
 
@@ -122,6 +131,9 @@ sig
 
     val may_be_null: t -> bool
     (** Whether address set contains the [NULL] pointer. *)
+
+    val may_be_null_offset: t -> bool
+    (** Whether address set contains the [NULL] pointer plus a non-zero offset. *)
 
     val may_be_unknown: t -> bool
     (** Whether address set contains the unknown pointer. *)

@@ -13,6 +13,7 @@ struct
   type t =
     | Addr of Mval.t
     | NullPtr
+    | NullOffset of int option
     | UnknownPtr
     | StrPtr of SD.t
   [@@deriving eq, ord, hash] (* TODO: StrPtr equal problematic if the same literal appears more than once *)
@@ -24,6 +25,8 @@ struct
     | StrPtr s   -> StringDomain.show s
     | UnknownPtr -> "?"
     | NullPtr    -> "NULL"
+    | NullOffset (Some n) -> Printf.sprintf "NULL%+d" n
+    | NullOffset None -> "NULL+?"
 
   include Printable.SimpleShow (
     struct
@@ -73,7 +76,8 @@ struct
   let type_of = function
     | Addr (x, o) -> Mval.type_of (x, o)
     | StrPtr _ -> charPtrType (* TODO Cil.charConstPtrType? *)
-    | NullPtr  -> voidType
+    | NullPtr
+    | NullOffset _ -> voidType
     | UnknownPtr -> voidPtrType
 
   (* TODO: seems to be unused *)
@@ -81,6 +85,7 @@ struct
     | Addr m -> AddrOf (Mval.to_cil m)
     | StrPtr s -> SD.to_exp s
     | NullPtr -> integer 0
+    | NullOffset _
     | UnknownPtr -> raise Lattice.TopValue
 
   let is_definite = function
@@ -97,6 +102,10 @@ struct
     | Addr x, Addr y -> Mval.semantic_equal x y
     | StrPtr s1, StrPtr s2 -> SD.semantic_equal s1 s2
     | NullPtr, NullPtr -> Some true
+    | NullOffset (Some x), NullOffset (Some y) -> Some (x = y)
+    | NullOffset _, NullOffset _
+    | NullOffset _, UnknownPtr
+    | UnknownPtr, NullOffset _
     | UnknownPtr, UnknownPtr
     | UnknownPtr, Addr _
     | Addr _, UnknownPtr
@@ -115,6 +124,7 @@ struct
 
   let merge mop sop x y =
     match x, y with
+    | NullOffset x, NullOffset y when x = y -> NullOffset x
     | UnknownPtr, UnknownPtr -> UnknownPtr
     | NullPtr   , NullPtr -> NullPtr
     | StrPtr a, StrPtr b -> StrPtr (sop a b)
@@ -148,6 +158,7 @@ struct
       | Addr (v, o) -> Addr v
       | StrPtr s -> StrPtr (SD.repr s)
       | NullPtr -> NullPtr
+      | NullOffset n -> NullOffset n
       | UnknownPtr -> UnknownPtr
   end
 
@@ -164,6 +175,7 @@ struct
       | Addr (v, o) -> Addr (v, Offset.Unit.of_offs o) (* addrs grouped by var and part of offset *)
       | StrPtr s -> StrPtr (SD.repr s)
       | NullPtr -> NullPtr
+      | NullOffset n -> NullOffset n
       | UnknownPtr -> UnknownPtr
   end
 end
@@ -208,12 +220,31 @@ struct
 
   let null_ptr       = singleton Addr.NullPtr
   let unknown_ptr    = singleton Addr.UnknownPtr
+  let null_offset ?(from=0) n =
+    match n with
+    | Some n when Z.equal Z.(of_int from + n) Z.zero ->
+      null_ptr
+    | Some n ->
+      let offset = Z.(of_int from + n) in
+      let addr =
+        if (from = 0 || Z.equal n Z.zero) && Z.fits_int offset then
+          Addr.NullOffset (Some (Z.to_int offset))
+        else (* forget exact offset to not count all steps in loops and recursion *)
+          Addr.NullOffset None
+      in
+      if Z.(lt (abs offset) (of_int 4096)) then (* no object is in the first or last page of the address space *)
+        singleton addr
+      else
+        of_list [addr; Addr.UnknownPtr]
+    | None ->
+      of_list [Addr.NullOffset None; Addr.UnknownPtr]
   let not_null       = unknown_ptr
   let top_ptr        = of_list Addr.[UnknownPtr; NullPtr]
 
   let is_element a x = cardinal x = 1 && Addr.equal (choose x) a
   let is_null x = is_element Addr.NullPtr x
   let may_be_null x = mem Addr.NullPtr x
+  let may_be_null_offset x = exists (function Addr.NullOffset _ -> true | _ -> false) x
   let is_not_null x = not (may_be_null x)
   let may_be_unknown x = mem Addr.UnknownPtr x
   let to_bool x      = if is_null x then Some false else if is_not_null x then Some true else None
@@ -374,7 +405,23 @@ struct
     | true, false -> no_null y x
     | false, false -> cop x y
 
-  let meet x y   = merge join meet x y
+  (** Offsets from null that {!meet} by buckets misses: [NullOffset None] stands for all of them, but is in another bucket than the known ones. *)
+  let meet_null_offset_none x y =
+    let null_offsets x =
+      fold (fun addr acc ->
+          match addr with
+          | Addr.NullOffset _ -> add addr acc
+          | _ -> acc
+        ) x (empty ())
+    in
+    if mem (Addr.NullOffset None) x then
+      null_offsets y
+    else if mem (Addr.NullOffset None) y then
+      null_offsets x
+    else
+      empty ()
+
+  let meet x y   = join (merge join meet x y) (meet_null_offset_none x y)
   let narrow x y = merge widen narrow x y
 
   let meet x y =

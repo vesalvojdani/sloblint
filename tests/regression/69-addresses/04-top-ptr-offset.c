@@ -16,7 +16,7 @@ int main() {
 
   q = &p->bar; // TODO NOWARN
   __goblint_check(q != NULL);
-  *q = 42; // NOWARN
+  *q = 42; // WARN (may deref NULL plus offset)
 
   return 0;
 }
