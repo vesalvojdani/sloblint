@@ -15,7 +15,21 @@ struct
   include UnitAnalysis.Spec
   let name () = "mutexEvents"
 
-  let eval_exp_addr (a: Queries.ask) exp = a.f (Queries.MayPointTo exp)
+  (** Addresses of the mutex that is locked or unlocked with argument [exp].
+      Locking or unlocking crashes at null and at a member of an object at null.
+      Therefore, null is left out if [sem.null-pointer.dereference] is [assume_none].
+      It is kept if [exp] is definitely null, because then the actual address is often just not known
+      (e.g. if the pointer was assigned through another type of struct), and the code after the lock is not dead.
+
+      @param what operation for the warning. *)
+  let eval_exp_addr ?(what="unlocking") (a: Queries.ask) exp =
+    let ad = a.f (Queries.MayAccess exp) in
+    if Queries.AD.may_be_null ad && not (Queries.AD.is_null ad) && get_string "sem.null-pointer.dereference" = "assume_none" then (
+      M.warn "%s NULL mutex" what;
+      Queries.AD.remove Addr.NullPtr ad
+    )
+    else
+      ad
 
   let lock man rw may_fail nonzero_return_when_aquired a lv_opt arg =
     let compute_refine_split (e: Addr.t) = match e with
@@ -32,7 +46,7 @@ struct
     | None ->
       Queries.AD.iter (fun e ->
           man.split () (Events.Lock (e, rw) :: compute_refine_split e)
-        ) (eval_exp_addr a arg);
+        ) (eval_exp_addr ~what:"locking" a arg);
       if may_fail then
         man.split () [];
       raise Analyses.Deadcode
@@ -40,7 +54,7 @@ struct
       let sb = Events.SplitBranch (Lval lv, nonzero_return_when_aquired) in
       Queries.AD.iter (fun e ->
           man.split () (sb :: Events.Lock (e, rw) :: compute_refine_split e);
-        ) (eval_exp_addr a arg);
+        ) (eval_exp_addr ~what:"locking" a arg);
       if may_fail then (
         let fail_exp = if nonzero_return_when_aquired then Lval lv else BinOp(Gt, Lval lv, zero, intType) in
         man.split () [Events.SplitBranch (fail_exp, not nonzero_return_when_aquired)]

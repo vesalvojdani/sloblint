@@ -509,6 +509,25 @@ struct
     | UnknownPtr
     | StrPtr _ -> AD.singleton x (* TODO: what is right for StrPtr? *)
 
+  (** Removes null from the addresses of a dereferenced pointer if [sem.null-pointer.dereference] is [assume_none]. A pointer
+      that is definitely null is kept. *)
+  let without_null (ad: AD.t): AD.t =
+    if AD.may_be_null ad && not (AD.is_null ad) && get_string "sem.null-pointer.dereference" = "assume_none" then
+      AD.remove Addr.NullPtr ad
+    else
+      ad
+
+  (* Is [v] an integer too small to be an address? Null plus an address is not a null pointer. *)
+  let is_small_offset (v: value): bool =
+    match v with
+    | Int i ->
+      let bound = Z.shift_left Z.one (Cil.bitsSizeOf Cil.voidPtrType / 2) in
+      begin match ID.minimal i, ID.maximal i with
+        | Some l, Some u -> Z.lt (Z.neg bound) l && Z.lt u bound
+        | _ -> false
+      end
+    | _ -> false
+
 
   (**************************************************************************
    * State functions
@@ -1147,7 +1166,13 @@ struct
       | Bot -> `Index (IdxDom.bot (), convert_offset ~man st ofs)
       | _ -> failwith "Index not an integer value"
   (* Evaluation of lvalues to our abstract address domain. *)
-  and eval_lv ~man st (lval:lval): AD.t =
+  and eval_lv ~man st (lval:lval): AD.t = eval_lv_for ~access:false ~man st lval
+
+  (** The addresses of [lval].
+      @param access [lval] is read or written, so null pointers in it are dropped by {!without_null} before the offset
+        is added: null plus an offset would be an unknown address. If only the address is taken, they must be kept:
+        [&p->f] does not dereference [p], and may be compared with null afterwards. *)
+  and eval_lv_for ~access ~man st (lval:lval): AD.t =
     let eval_rv = eval_rv_back_up in
     match lval with
     (* The simpler case with an explicit variable, e.g. for [x.field] we just
@@ -1158,7 +1183,7 @@ struct
      * evaluate [(\*exp).subfield]. We first evaluate [exp] to { (x,field) }
      * and then add the subfield to it: { (x,field.subfield) }. *)
     | Mem n, ofs -> begin
-        match eval_rv ~man st n with
+        match if access then eval_accessed ~man st n else eval_rv ~man st n with
         | Address adr ->
           (
             if AD.is_null adr then (
@@ -1183,11 +1208,28 @@ struct
               Checks.warn Checks.Category.InvalidMemoryAccess "lval %a points to a non-local variable. Invalid pointer dereference may occur" d_lval lval
             )
           );
+          let adr = if access then without_null adr else adr in
           ad_concat_map (add_offset_varinfo (convert_offset ~man st ofs)) adr
         | _ ->
           M.debug ~category:Analyzer "Failed evaluating %a to lvalue" d_lval lval;
           AD.unknown_ptr
       end
+
+  (** Evaluate pointer [e] where it is dereferenced: null is dropped before a small offset is added to it. *)
+  and eval_accessed ~man st (e: exp): value =
+    match e with
+    | CastE (kind, t, e') when Cil.isPointerType t && Cil.isPointerType (Cilfacade.typeOf e') ->
+      VD.cast ~kind t (eval_accessed ~man st e')
+    | BinOp ((PlusPI | IndexPI | MinusPI) as op, p, i, t) ->
+      let i = eval_rv_back_up ~man st i in
+      let p: value = match eval_accessed ~man st p with
+        | Address ad when is_small_offset i -> Address (without_null ad)
+        | v -> v
+      in
+      evalbinop_base ~man op p i t
+    | AddrOf lval -> Address (eval_lv_for ~access:true ~man st lval)
+    | StartOf lval -> Address (ad_concat_map (add_offset_varinfo (`Index (IdxDom.of_int Z.zero, `NoOffset))) (eval_lv_for ~access:true ~man st lval))
+    | _ -> eval_rv_back_up ~man st e
 
   (* run eval_rv from above and keep a result that is bottom *)
   (* this is needed for global variables *)
@@ -1268,6 +1310,18 @@ struct
     | exception Cilfacade.TypeOfError _ (* something weird, might be address *)
     | _ ->
       eval_rv ~man st e
+
+  (** Like {!eval_rv_address} for an address where memory is accessed. *)
+  let eval_accessed_address ~man st e =
+    match Cilfacade.typeOf e with
+    | t when Cil.isPointerType t ->
+      begin match eval_accessed ~man st e with
+        | v when not (VD.is_bot v) -> v
+        | _
+        | exception (IntDomain.ArithmeticOnIntegerBot _ | Cilfacade.TypeOfError _) -> eval_rv_address ~man st e
+      end
+    | _
+    | exception Cilfacade.TypeOfError _ -> eval_rv_address ~man st e
 
   (* interpreter end *)
 
@@ -1589,6 +1643,13 @@ struct
       end
     | Q.MayPointTo e -> begin
         match eval_rv_address ~man man.local e with
+        | Address a -> a
+        | Bot -> Queries.Result.bot q (* TODO: remove *)
+        | Int i -> AD.of_int i
+        | _ -> Queries.Result.top q
+      end
+    | Q.MayAccess e -> begin
+        match eval_accessed_address ~man man.local e with
         | Address a -> a
         | Bot -> Queries.Result.bot q (* TODO: remove *)
         | Int i -> AD.of_int i
