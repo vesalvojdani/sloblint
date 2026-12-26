@@ -297,10 +297,14 @@ let createCFG (file: file) =
               | _ -> failwith "MyCFG.createCFG: >1 Instr [] succ"
             end
 
-          | Asm {template; outputs; inputs; loc; _} ->
-            let edge = (loc, ASM (template, outputs, inputs)) in
+          | Asm {template; outputs; inputs; clobbers; loc; _} ->
+            let edges = match InlineAsm.edges ~template ~outputs ~inputs ~clobbers with
+              | [] -> [ASM (template, outputs, inputs)] (* no operands *)
+              | edges -> edges
+            in
+            let edges = List.map (fun edge -> (loc, edge)) edges in
             List.iter (fun (succ, skippedStatements) ->
-                addEdge ~skippedStatements (Statement stmt) edge (Statement succ)
+                addEdges ~skippedStatements (Statement stmt) edges (Statement succ)
               ) (real_succs ())
 
           | Instr instrs -> (* non-empty Instr *)

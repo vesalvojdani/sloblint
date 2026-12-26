@@ -399,8 +399,7 @@ struct
   let vdecl man _ = man.local
 
   let asm x =
-    M.msg_final Info ~category:Unsound "ASM ignored";
-    M.info ~category:Unsound "ASM statement ignored.";
+    Assumptions.add "Inline assembly accesses no memory other than its memory operands."; (* see InlineAsm for the operands *)
     x.local (* Just ignore. *)
 
   let skip x = x.local (* Just ignore. *)

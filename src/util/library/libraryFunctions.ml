@@ -910,6 +910,11 @@ let goblint_descs_list: (string * LibraryDesc.t) list = LibraryDsl.[
     ("__goblint_split_end", unknown [drop "exp" []]);
     ("__goblint_bounded", special [__ "exp"[]] @@ fun exp -> Bounded { exp });
     ("__goblint_assume_join", unknown [drop "tid" []]);
+    (* inserted by InlineAsm *)
+    ("__goblint_asm_value", unknown (VarArgs (drop' [])));
+    ("__goblint_asm_read", unknown (VarArgs (drop' [r])));
+    ("__goblint_asm_write", unknown (VarArgs (drop' [w])));
+    ("__goblint_asm_atomic", unknown (VarArgs (drop' [r_atomic; w_atomic])));
   ]
 [@@coverage off]
 

@@ -391,6 +391,12 @@ struct
         in
         Address (ad_concat_map (addToAddr n) p)
       | Mod -> Int (IdxDom.top ()) (* we assume that address is actually casted to int first*)
+      (* Address in integer, see InlineAsm. The integer counts bytes instead of elements, so only zero is precise. *)
+      | PlusA ->
+        if ID.equal_to Z.zero n = `Eq then
+          Address p
+        else
+          Address (AD.join AD.top_ptr (ad_concat_map (addToAddr (IdxDom.top ())) p))
       | _ -> Address AD.top_ptr
     in
     (* The main function! *)
