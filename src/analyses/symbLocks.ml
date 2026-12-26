@@ -39,6 +39,12 @@ struct
   let invalidate_lval ask lv st =
     invalidate_exp ask (mkAddrOf lv) st
 
+  (** Invalidate the lval, if any, to which the result of a call is assigned. *)
+  let invalidate_result ask lval st =
+    match lval with
+    | Some lv -> invalidate_lval ask lv st
+    | None -> st
+
   let assign man lval rval = invalidate_lval (Analyses.ask_of_man man) lval man.local
 
   let return man exp fundec =
@@ -47,7 +53,7 @@ struct
 
   let enter man lval fexp f args = [(man.local,man.local)]
   let combine_env man lval fexp f args fc au f_ask = au
-  let combine_assign man lval fexp f args fc st2 f_ask = man.local
+  let combine_assign man lval fexp f args fc st2 f_ask = invalidate_result (Analyses.ask_of_man man) lval man.local
 
   let get_locks e st =
     let add_perel x xs =
@@ -83,23 +89,22 @@ struct
     | _ -> PS.empty ()
 
   let special man lval f arglist =
+    let ask = Analyses.ask_of_man man in
     let desc = LF.find f in
-    match desc.special arglist, f.vname with
-    | Lock { lock; _ }, _ ->
-      D.add (Analyses.ask_of_man man) lock man.local
-    | Unlock lock, _ ->
-      D.remove (Analyses.ask_of_man man) lock man.local
-    | _, _ ->
-      let st =
-        match lval with
-        | Some lv -> invalidate_lval (Analyses.ask_of_man man) lv man.local
-        | None -> man.local
-      in
-      let write_args =
-        LibraryDesc.Accesses.find desc.accs ~kind:Write arglist
-      in
-      (* TODO: why doesn't invalidate_exp involve any reachable for deep write? *)
-      List.fold_left (fun st e -> invalidate_exp (Analyses.ask_of_man man) e st) st write_args
+    let st =
+      match desc.special arglist with
+      | Lock { lock; try_ = false; write = true; _ } -> (* other locks are not added: they may have failed or are held for reading, so they don't exclude all other accesses under the same lock *)
+        D.add ask lock man.local
+      | Unlock lock ->
+        D.remove ask lock man.local
+      | _ ->
+        let write_args =
+          LibraryDesc.Accesses.find desc.accs ~kind:Write arglist
+        in
+        (* TODO: why doesn't invalidate_exp involve any reachable for deep write? *)
+        List.fold_left (fun st e -> invalidate_exp ask e st) man.local write_args
+    in
+    invalidate_result ask lval st (* after the lock is added: the result may change its expression, e.g. i = pthread_mutex_lock(&m[i]) *)
 
 
   module A =
