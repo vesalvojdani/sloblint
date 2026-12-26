@@ -717,6 +717,66 @@ let name_fundecs: fundec StringH.t ResettableLazy.t =
 let find_name_fundec name = StringH.find (ResettableLazy.force name_fundecs) name (* name argument must be explicit, otherwise force happens immediately *)
 
 
+(** Visitor that applies [f] to every function that occurs other than as the function named by a call. *)
+class address_taken_visitor f = object (self)
+  inherit nopCilVisitor
+  method! vvrbl v =
+    if isFunctionType v.vtype then f v;
+    SkipChildren
+  method! vinst = function
+    | Call (lval, Lval (Var _, NoOffset), args, _, _) ->
+      Option.iter (fun lv -> ignore (visitCilLval (self :> cilVisitor) lv)) lval;
+      List.iter (fun arg -> ignore (visitCilExpr (self :> cilVisitor) arg)) args;
+      SkipChildren
+    | _ -> DoChildren
+end
+
+(** Functions whose address the current file takes, with or without a definition. *)
+let address_taken_functions: varinfo list ResettableLazy.t =
+  ResettableLazy.from_fun (fun () ->
+      let h = VarinfoH.create 111 in
+      visitCilFileSameGlobals (new address_taken_visitor (fun v -> VarinfoH.replace h v ())) !current_file;
+      List.sort CilType.Varinfo.compare (VarinfoH.fold (fun v () acc -> v :: acc) h [])
+    )
+
+(** Whether a function of type [t2] may be called as a function of type [t1]: the types are compatible (C11, 6.5.2.2.9), or they differ in that one has a pointer to void or to a character type where the other has a pointer to another type, because programs convert such function pointers. *)
+let rec is_callable_as t1 t2 =
+  let is_generic t = isVoidType t || isCharType t in
+  match unrollType t1, unrollType t2 with
+  | TPtr (t1, _), TPtr (t2, _) -> is_generic t1 || is_generic t2 || is_callable_as t1 t2
+  | TFun (ret1, params1, is_vararg1, _), TFun (ret2, params2, is_vararg2, _) ->
+    is_callable_as ret1 ret2
+    && is_vararg1 = is_vararg2
+    && (match params1, params2 with
+        | Some params1, Some params2 ->
+          List.compare_lengths params1 params2 = 0
+          && List.for_all2 (fun (_, t1, _) (_, t2, _) -> is_callable_as t1 t2) params1 params2
+        | _, _ -> true
+      )
+  | TEnum _ as t1, (TEnum _ as t2) -> typeSigWithAttrs (fun _ -> []) t1 = typeSigWithAttrs (fun _ -> []) t2
+  | TEnum (enum, _), t
+  | t, TEnum (enum, _) -> is_callable_as (TInt (enum.ekind, [])) t
+  | t1, t2 -> typeSigWithAttrs (fun _ -> []) t1 = typeSigWithAttrs (fun _ -> []) t2
+
+(** Functions of the current file that a call through a function pointer with unknown value can reach.
+    A pointer to a function of the program holds an address that the program takes.
+    The function must be callable with the type that the call has (see {!is_callable_as}).
+    If other functions are left out because of their type, this assumption is declared.
+    @param called type of the called function, as the pointer to it says
+    @param args arguments of the call, whose types decide if [called] does not give the types of the parameters *)
+let unknown_call_targets (called: typ) (args: exp list): varinfo list =
+  let called = match unrollType called with
+    | TFun (ret, None, is_vararg, attrs) ->
+      let type_of_arg arg = try typeOf arg with TypeOfError _ -> voidPtrType in
+      TFun (ret, Some (List.map (fun arg -> ("", type_of_arg arg, [])) args), is_vararg, attrs)
+    | t -> t
+  in
+  let (targets, others) = List.partition (fun f -> is_callable_as called f.vtype) (ResettableLazy.force address_taken_functions) in
+  if others <> [] then
+    Assumptions.add "Calling a function through a pointer of unknown value, assuming that the type of the function agrees with the type of the call.";
+  targets
+
+
 type varinfo_role =
   | Formal of fundec
   | Local of fundec
@@ -815,6 +875,7 @@ let reset_lazy () =
   ResettableLazy.reset stmt_fundecs;
   ResettableLazy.reset varinfo_fundecs;
   ResettableLazy.reset name_fundecs;
+  ResettableLazy.reset address_taken_functions;
   ResettableLazy.reset varinfo_roles;
   ResettableLazy.reset original_names;
   ResettableLazy.reset stmt_sids

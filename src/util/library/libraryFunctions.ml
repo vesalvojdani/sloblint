@@ -1371,17 +1371,22 @@ let is_safe_uncalled fn_name =
   List.exists (fun r -> Str.string_match r fn_name 0) kernel_safe_uncalled_regex
 
 
+(** Description of a function without definition or specification.
+    [dummyFunDec] stands for such a function when it is only known as a possible target of a function pointer, and has effects if [sem.unknown_function.pointer] is enabled. *)
 let unknown_desc f ~nowarn : LibraryDesc.t =
+  let enabled option =
+    GobConfig.get_bool option && (not (CilType.Varinfo.equal f dummyFunDec.svar) || GobConfig.get_bool "sem.unknown_function.pointer")
+  in
   let accs args : (LibraryDesc.Access.t * 'a list) list = [
-    ({ kind = Read; deep = true; atomic = false; }, if GobConfig.get_bool "sem.unknown_function.read.args" then args else []);
-    ({ kind = Write; deep = true; atomic = false; }, if GobConfig.get_bool "sem.unknown_function.invalidate.args" then args else []);
+    ({ kind = Read; deep = true; atomic = false; }, if enabled "sem.unknown_function.read.args" then args else []);
+    ({ kind = Write; deep = true; atomic = false; }, if enabled "sem.unknown_function.invalidate.args" then args else []);
     ({ kind = Free; deep = true; atomic = false; }, []); (* TODO: why no option? *)
-    ({ kind = Call; deep = true; atomic = false; }, if get_bool "sem.unknown_function.call" then args else []);
-    ({ kind = Spawn; deep = true; atomic = false; }, if get_bool "sem.unknown_function.spawn" then args else []);
+    ({ kind = Call; deep = true; atomic = false; }, if enabled "sem.unknown_function.call" then args else []);
+    ({ kind = Spawn; deep = true; atomic = false; }, if enabled "sem.unknown_function.spawn" then args else []);
   ]
   in
   let attrs: LibraryDesc.attr list =
-    if GobConfig.get_bool "sem.unknown_function.invalidate.globals" then
+    if enabled "sem.unknown_function.invalidate.globals" then
       [InvalidateGlobals]
     else
       []

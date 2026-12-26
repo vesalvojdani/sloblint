@@ -29,7 +29,8 @@
   },
   "sem": {
     "unknown_function": {
-      "spawn": false
+      "spawn": false,
+      "pointer": false
     },
     "int": {
       "signed_overflow": "assume_none"
