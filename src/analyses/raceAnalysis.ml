@@ -133,16 +133,18 @@ struct
 
   let name () = "race"
 
-  (* Two global invariants:
+  (* Three global invariants:
      1. memoroot -> (offset --trie--> accesses)  --  used for warnings
-     2. varinfo -> set of memo  --  used for IterSysVars Global *)
+     2. varinfo -> set of memo  --  used for IterSysVars Global
+     3. () -> set of type-based memo with accesses  --  used for race checking allocated memory *)
 
   module V =
   struct
-    include Printable.Either (Access.MemoRoot) (CilType.Varinfo)
+    include Printable.Either3 (Access.MemoRoot) (CilType.Varinfo) (Printable.UnitConf (struct let name = "type memos" end))
     let name () = "race"
     let access x = `Left x
-    let vars x = `Right x
+    let vars x = `Middle x
+    let type_memos = `Right ()
     let is_write_only _ = true
   end
 
@@ -226,8 +228,12 @@ struct
       ()
 
   let side_access man acc ((memoroot, offset) as memo) =
-    if !AnalysisState.should_warn then
+    if !AnalysisState.should_warn then (
       man.sideg (V.access memoroot) (G.create_access (OffsetTrie.singleton offset (`Lifted (Access.AS.singleton acc))));
+      match memoroot with
+      | `Type _ -> man.sideg V.type_memos (G.create_vars (MemoSet.singleton memo))
+      | `Var _ -> ()
+    );
     side_vars man memo
 
   (** Side-effect empty access set for prefix-type_suffix race checking. *)
@@ -241,7 +247,7 @@ struct
     (* No need to make ana.race.direct-arithmetic return None here,
        because (int) is empty anyway since Access.add_distribute_outer isn't called. *)
     match root, offset with
-    | `Var v, _ -> Some (`Type (Cil.typeSig v.vtype), offset) (* global.foo.bar -> (struct S).foo.bar *) (* TODO: Alloc variables void type *)
+    | `Var v, _ -> Some (`Type (Cil.typeSig v.vtype), offset) (* global.foo.bar -> (struct S).foo.bar *) (* Alloc variables are handled in WarnGlobal. *)
     | _, `NoOffset -> None (* primitive type *)
     | _, `Field (f, offset') -> Some (`Type (Cil.typeSig f.ftype), offset') (* (struct S).foo.bar -> (struct T).bar *)
     | `Type (TSArray (ts, _, _)), `Index ((), offset') -> Some (`Type ts, offset') (* (int[])[*] -> int *)
@@ -263,6 +269,15 @@ struct
     | Some type_suffix_memo -> find_type_suffix' man type_suffix_memo
     | None -> Access.AS.empty ()
 
+  (** Find accesses to all type-based memos. *)
+  let find_all_type_accesses man : Access.AS.t =
+    MemoSet.fold (fun ((root, offset) : Access.Memo.t) accs ->
+        let trie = G.access (man.global (V.access root)) in
+        match OffsetTrie.find offset trie with
+        | `Lifted accs' -> Access.AS.union accs' accs
+        | `Bot -> accs
+      ) (G.vars (man.global V.type_memos)) (Access.AS.empty ())
+
   let query man (type a) (q: a Queries.t): a Queries.result =
     match q with
     | WarnGlobal g ->
@@ -271,6 +286,17 @@ struct
         | `Left g' -> (* accesses *)
           (* Logs.debug "WarnGlobal %a" Access.MemoRoot.pretty g'; *)
           let trie = G.access (man.global g) in
+          (* The memory of an allocated block has no declared type and may be accessed through a pointer of any type.
+             The type of the block's variable is void or the type of some cast, so its type suffixes may miss
+             type-based accesses to the block, and its offsets need not line up with the layout of another type.
+             Therefore accesses to an allocated block are checked against all type-based accesses:
+             they are the type suffix accesses of the root and thus the type suffix prefix accesses of all other nodes,
+             which need no type suffix accesses of their own. *)
+          let all_type_accesses =
+            match g' with
+            | `Var v when man.ask (IsAllocVar v) -> Some (find_all_type_accesses man)
+            | _ -> None
+          in
           (** Distribute access to contained fields. *)
           let rec distribute_inner offset (accs, children) ~prefix ~type_suffix_prefix =
             let accs =
@@ -278,7 +304,12 @@ struct
               | `Lifted accs -> accs
               | `Bot -> Access.AS.empty ()
             in
-            let type_suffix = find_type_suffix man (g', offset) in
+            let type_suffix =
+              match all_type_accesses, offset with
+              | None, _ -> find_type_suffix man (g', offset)
+              | Some all_type_accesses, `NoOffset -> all_type_accesses
+              | Some _, _ -> Access.AS.empty ()
+            in
             if not (Access.AS.is_empty accs) || (not (Access.AS.is_empty prefix) && not (Access.AS.is_empty type_suffix)) then (
               let memo = (g', offset) in
               let mem_loc_str = GobPretty.sprint Access.Memo.pretty memo in
@@ -293,7 +324,8 @@ struct
               ) children;
           in
           distribute_inner `NoOffset trie ~prefix:(Access.AS.empty ()) ~type_suffix_prefix:(Access.AS.empty ())
-        | `Right _ -> (* vars *)
+        | `Middle _ (* vars *)
+        | `Right _ -> (* type memos *)
           ()
       end
     | IterSysVars (Global g, vf) ->
