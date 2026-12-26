@@ -326,7 +326,25 @@ struct
         let refine_by x y = (match ID.to_int y with
             | None -> x
             | Some v when Z.equal (Z.rem v (Z.of_int 2)) Z.zero (* v % 2 = 0 *) -> x (* A refinement would still be possible here, but has to take non-injectivity into account. *)
-            | Some v (* when Int64.rem v 2L = 1L *) -> id_meet_down ~old:x ~c:(ID.div c y)) (* Div is ok here, c must be divisible by a and b *)
+            | Some v (* when Int64.rem v 2L = 1L *) ->
+              let no_overflow = IntDomain.should_ignore_overflow ikind || match ID.minimal x, ID.maximal x with
+                | Some l, Some u -> fitsInInt ikind (Z.mul l v) && fitsInInt ikind (Z.mul u v) (* x * v is linear in x *)
+                | _, _ -> false
+              in
+              let x' =
+                if no_overflow then
+                  ID.div c y (* Div is ok here, c must be divisible by v *)
+                else (
+                  (* x * v may wrap around, so c need not be divisible by v, e.g. 3U * 1431655766U == 2U.
+                     Instead, multiply c by the inverse of v (mod 2^n).
+                     Signed overflow is taken to wrap around as well, like when refining the operands of + and -. *)
+                  let inverse = Z.invert v (Z.shift_left Z.one (8 * bytesSizeOfInt ikind)) in
+                  match ID.to_int c with
+                  | Some c -> ID.of_int ikind (IntDomain.Size.cast ikind (Z.mul c inverse))
+                  | None -> ID.mul c (ID.of_int ikind (IntDomain.Size.cast ikind inverse))
+                )
+              in
+              id_meet_down ~old:x ~c:x')
         in
         (refine_by a b, refine_by b a)
       | MinusA -> meet_non ID.add ID.sub
