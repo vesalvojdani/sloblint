@@ -1174,7 +1174,7 @@
             },
             "direct-arithmetic": {
               "title": "ana.race.direct-arithmetic",
-              "description": "Collect and distribute direct (i.e. not in a field) accesses to arithmetic types.",
+              "description": "Collect and distribute direct (i.e. not in a field) accesses to arithmetic types. When disabled, such accesses through pointers to unknown targets are not collected, so their races are missed; each such access is reported as an assumption.",
               "type": "boolean",
               "default": false
             },

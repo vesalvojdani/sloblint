@@ -318,7 +318,9 @@ let add ~side ~side_empty e voffs =
         | `Type t -> (t, `NoOffset)
       in
       match o with
-      | `NoOffset when not !collect_direct_arithmetic && isArithmeticType t -> ()
+      | `NoOffset when not !collect_direct_arithmetic && isArithmeticType t ->
+        (* Not collecting this access may miss its race with an access to the object it reaches. *)
+        Assumptions.add ~tags:[Category Race] ~final:"Accesses of arithmetic type through pointers to unknown targets are ignored in race detection (enable ana.race.direct-arithmetic to collect them)" "Access of arithmetic type %s through pointer to unknown target is ignored in race detection (enable ana.race.direct-arithmetic to collect it)" (String.trim (CilType.Typ.show t))
       | _ -> add_distribute_outer ~side ~side_empty (Cil.typeSig t) o (* distribute to variables and outer offsets *)
   end;
   if M.tracing then M.traceu "access" "add"

@@ -22,6 +22,7 @@ Disable info messages because race summary contains (safe) memory location count
   [Error][Imprecise][Unsound] Function definition missing for get_s (16-type_rc.c:20:12-20:24)
   [Error][Imprecise][Unsound] Function definition missing for get_s (16-type_rc.c:31:3-31:14)
   [Error][Imprecise][Unsound] Function definition missing
+  [Info][Assumption][Race] Accesses of arithmetic type through pointers to unknown targets are ignored in race detection (enable ana.race.direct-arithmetic to collect them)
 
   $ goblint --enable warn.deterministic --disable warn.info --enable ana.race.direct-arithmetic --set ana.activated[+] "'var_eq'"  --set ana.activated[+] "'symb_locks'" --enable dbg.full-output 16-type_rc.c > full-output-1.txt 2>&1
 
