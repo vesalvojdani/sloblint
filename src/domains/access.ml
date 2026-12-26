@@ -264,6 +264,29 @@ let get_type fb e =
     end
   | x -> x (* Mostly for `Struct, but also rare cases with non-pointer `Type. Should they happen at all? *)
 
+(** Field that a pointer expression points to, also if it is below casts or in an array field.
+    For example, [READ_ONCE] and [WRITE_ONCE] in Linux access [p->x] as [*(volatile int * )&p->x], and [*(p->a + i)] is an element of [p->a].
+    [None] for fields of variables, because their target is known, and for types that are ignored (such as [atomic_t]). *)
+let rec get_field: exp -> (compinfo * Offset.Unit.t) option = function
+  | CastE (_, _, e) -> get_field e
+  | AddrOf (Mem _ as host, (Field (f, _) as o))
+  | StartOf (Mem _ as host, (Field (f, _) as o)) ->
+    begin match Cilfacade.typeOfLval (host, NoOffset) with
+      | t when is_ignorable_type_offset t (Offset.Unit.of_cil o) -> None
+      | _
+      | exception Cilfacade.TypeOfError _ -> Some (f.fcomp, Offset.Unit.of_cil o)
+    end
+  | AddrOf (Mem e, o)
+  | StartOf (Mem e, o) ->
+    Option.map (fun (c, o') -> (c, Offset.Unit.add_offset o' (Offset.Unit.of_cil o))) (get_field e)
+  | BinOp ((PlusPI | IndexPI | MinusPI), e, _, _) ->
+    begin match Cil.stripCasts e with
+      | StartOf _ as e -> Option.map (fun (c, o) -> (c, Offset.Unit.add_offset o (`Index ((), `NoOffset)))) (get_field e)
+      | BinOp _ as e -> get_field e
+      | _ -> None (* leaves the field *)
+    end
+  | _ -> None
+
 let get_val_type e: acc_typ =
   let fb = lazy (
     try Cilfacade.typeOf e
@@ -312,14 +335,20 @@ let add ~side ~side_empty e voffs =
       add_one ~side memo
     | None -> (* unknown variable *)
       if M.tracing then M.traceli "access" "add type %a" CilType.Exp.pretty e;
-      let ty = get_val_type e in (* extract old acc_typ from expression *)
-      let (t, o) = match ty with (* convert acc_typ to type-based Memo (components) *)
-        | `Struct (c, o) -> (TComp (c, []), o)
-        | `Type t -> (t, `NoOffset)
+      let add_type ty =
+        let (t, o) = match ty with (* convert acc_typ to type-based Memo (components) *)
+          | `Struct (c, o) -> (TComp (c, []), o)
+          | `Type t -> (t, `NoOffset)
+        in
+        match o with
+        | `NoOffset when not !collect_direct_arithmetic && isArithmeticType t -> ()
+        | _ -> add_distribute_outer ~side ~side_empty (Cil.typeSig t) o (* distribute to variables and outer offsets *)
       in
-      match o with
-      | `NoOffset when not !collect_direct_arithmetic && isArithmeticType t -> ()
-      | _ -> add_distribute_outer ~side ~side_empty (Cil.typeSig t) o (* distribute to variables and outer offsets *)
+      let ty = get_val_type e in (* extract old acc_typ from expression *)
+      add_type ty;
+      match ty, get_field e with
+      | `Type _, Some field -> add_type (`Struct field) (* also accesses the field *)
+      | _, _ -> ()
   end;
   if M.tracing then M.traceu "access" "add"
 
