@@ -409,19 +409,21 @@ struct
     in
     unop x interval_lognot
 
+  let shift_amount ik n = Size.shift_amount ik (Ints_t.to_bigint n)
+
   let shift_left ik x y =
-    let interval_shiftleft = bitcomp (fun x y -> Ints_t.shift_left x (Ints_t.to_int y)) ik in
+    let interval_shiftleft = bitcomp (fun x y -> Ints_t.shift_left x (shift_amount ik y)) ik in
     binary_op_with_ovc x y interval_shiftleft
 
   (* TODO: deduplicate with IntervalDomain? *)
   let interval_shiftright ik i1 i2 =
     match interval_to_int i1, interval_to_int i2 with
-    | Some x, Some y -> (try of_int ik (Ints_t.shift_right x (Ints_t.to_int y)) with Division_by_zero | Invalid_argument _ -> (top_of ik, {overflow=false; underflow=false}))
+    | Some x, Some y -> (try of_int ik (Ints_t.shift_right x (shift_amount ik y)) with Division_by_zero | Invalid_argument _ -> (top_of ik, {overflow=false; underflow=false}))
     | _, _ ->
       let is_nonneg x = Ints_t.compare x Ints_t.zero >= 0 in
       match i1, i2 with
       | (x1, x2), (y1,y2) when is_nonneg x1 && is_nonneg y1 ->
-        of_interval ik (Ints_t.zero, Ints_t.div x2 (Ints_t.shift_left Ints_t.one (Ints_t.to_int y1)))
+        of_interval ik (Ints_t.zero, Ints_t.div x2 (Ints_t.shift_left Ints_t.one (shift_amount ik y1)))
       | _, _ -> (top_of ik, {underflow=false; overflow=false})
 
   let shift_right ik x y = binary_op_with_ovc x y (interval_shiftright ik)

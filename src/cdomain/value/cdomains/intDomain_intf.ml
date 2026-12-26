@@ -413,6 +413,12 @@ sig
 
 
   module Size : sig
+    val shift_amount: Cil.ikind -> Z.t -> int
+    (** Amount [n] of a shift in type [ik], limited to the number of bits of [ik], and to [-1] if it is negative.
+        A shift by a negative number or by at least the number of bits is undefined.
+        The number of bits already moves every value of [ik] except zero out of its range to the left, and all its bits out to the right,
+        while a larger amount may be too large for memory. *)
+
     val range           : Cil.ikind -> Z.t * Z.t
     val is_cast_injective : from_type:Cil.typ -> to_type:Cil.typ -> bool
     val bits            : Cil.ikind -> int * int

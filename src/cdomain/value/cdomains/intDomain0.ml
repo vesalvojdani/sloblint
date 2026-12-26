@@ -301,6 +301,7 @@ module Size = struct (* size in bits as int, range as int64 *)
   let bit = function (* bits needed for representation *)
     | IBool -> 1
     | ik -> bytesSizeOfInt ik * 8
+  let shift_amount ik n = Z.to_int (Z.max Z.minus_one (Z.min n (Z.of_int (bit ik))))
   let is_int64_big_int x = Z.fits_int64 x
   let card ik = (* cardinality *)
     let b = bit ik in

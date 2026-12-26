@@ -561,11 +561,7 @@ struct
         raise (ArithmeticOnIntegerBot (Printf.sprintf "%s op %s" (show x) (show y))))
 
   let shift (shift_op: int_t -> int -> int_t) (ik: Cil.ikind) (x: t) (y: t) =
-    (* BigInt only accepts int as second argument for shifts; perform conversion here *)
-    let shift_op_big_int a (b: int_t) =
-      let (b : int) = Z.to_int b in
-      shift_op a b
-    in
+    let shift_op_big_int a (b: int_t) = shift_op a (Size.shift_amount ik b) in
     (* If one of the parameters of the shift is negative, the result is undefined *)
     let is_negative = GobOption.for_all (fun x -> Z.lt x Z.zero) in
     if is_negative (minimal x) || is_negative (minimal y) then

@@ -288,6 +288,8 @@ struct
         | _ -> top_of ik
       )
 
+  let shift_amount ik n = Size.shift_amount ik (Ints_t.to_bigint n)
+
   let shift_right ik i1 i2 =
     match is_bot i1, is_bot i2 with
     | true, true -> (bot (), {underflow=false; overflow=false})
@@ -295,12 +297,12 @@ struct
     | _, true -> raise (ArithmeticOnIntegerBot (Printf.sprintf "%s op %s" (show i1) (show i2)))
     | _, _ ->
       match to_int i1, to_int i2 with
-      | Some x, Some y -> (try of_int ik (Ints_t.shift_right x (Ints_t.to_int y)) with Division_by_zero | Invalid_argument _ -> (top_of ik, {underflow=false; overflow=false}))
+      | Some x, Some y -> (try of_int ik (Ints_t.shift_right x (shift_amount ik y)) with Division_by_zero | Invalid_argument _ -> (top_of ik, {underflow=false; overflow=false}))
       | _, _->
         let is_nonneg x = Ints_t.compare x Ints_t.zero >= 0 in
         match i1, i2 with
         | Some (x1, x2), Some (y1,y2) when is_nonneg x1 && is_nonneg y1 ->
-          of_interval ik (Ints_t.zero, Ints_t.div x2 (Ints_t.shift_left Ints_t.one (Ints_t.to_int y1)))
+          of_interval ik (Ints_t.zero, Ints_t.div x2 (Ints_t.shift_left Ints_t.one (shift_amount ik y1)))
         | _ -> (top_of ik, {underflow=false; overflow=false})
 
   let neg ?no_ov ik = function None -> (None,{underflow=false; overflow=false}) | Some x -> norm ik @@ Some (IArith.neg x)
@@ -322,10 +324,11 @@ struct
     | _ ->
       match a, minimal b, maximal b with
       | Some a, Some bl, Some bu when (Ints_t.compare bl Ints_t.zero >= 0) ->
-        (try
-           let r = IArith.shift_left a (Ints_t.to_int bl, Ints_t.to_int bu) in
-           norm ik @@ Some r
-         with Z.Overflow -> (top_of ik,{underflow=false; overflow=true}))
+        let r = IArith.shift_left a (shift_amount ik bl, shift_amount ik bu) in
+        begin match norm ik @@ Some r with
+          | Some (l, u), ov when Ints_t.compare l u > 0 -> (top_of ik, ov) (* no result is in range, so all of these shifts are undefined *)
+          | r -> r
+        end
       | _              -> (top_of ik,{underflow=true; overflow=true})
 
   let rem ik x y = match x, y with
