@@ -353,9 +353,9 @@ struct
        | CastE (_,_,e)           -> eq_set ask e
       )
 
-  let add (ask: Queries.ask) e st =
+  let add (ask: Queries.ask) ~thread_private e st =
     let no_casts = S.map Expcompare.stripCastsDeepForPtrArith (eq_set ask e) in
-    let addrs = S.filter (function AddrOf _ -> true | _ -> false) no_casts in
+    let addrs = S.filter (function AddrOf _ as e -> thread_private e | _ -> false) no_casts in
     S.union addrs st
 
   let remove (ask: Queries.ask) e st =
