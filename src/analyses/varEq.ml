@@ -282,11 +282,16 @@ struct
         | _ -> None
       in
       let lval_is_not_disjoint (v,o) aad =
+        let index_may_equal i1 i2 =
+          match Cil.getInteger i1, Cil.getInteger i2 with
+          | Some i1, Some i2 -> Z.equal i1 i2
+          | _, _ -> true (* unknown index *)
+        in
         let rec oleq o s =
           match o, s with
           | `NoOffset, _ -> true
           | `Field (f1,o), `Field (f2,s) when CilType.Fieldinfo.equal f1 f2 -> oleq o s
-          | `Index (i1,o), `Index (i2,s) when exp_equal i1 i2     -> oleq o s
+          | `Index (i1,o), `Index (i2,s) when index_may_equal i1 i2 -> oleq o s
           | _ -> false
         in
         if Queries.AD.is_top aad
