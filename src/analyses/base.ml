@@ -1788,13 +1788,16 @@ struct
           let t = Cilfacade.typeOf currentE' in
           let ik = Cilfacade.get_ikind t in
           let newE = Basetype.CilExp.replace l' r' currentE' in
+          (* Unsigned e - 1 is equal to itself also for e = 0, but then the index moves to the greatest value and not by one to the left. *)
+          let min, max = IntDomain.Size.range ik in
+          let may_overflow_from bound = not (IntDomain.should_ignore_overflow ik) && Q.may_be_equal a currentE' (Cil.kintegerCilint ik bound) in
           let currentEPlusOne = Cilfacade.makeBinOp PlusA currentE' (Cil.kinteger ik 1) in
           if are_equal newE currentEPlusOne then
-            Some 1
+            if may_overflow_from max then None else Some 1
           else
             let currentEMinusOne = Cilfacade.makeBinOp MinusA currentE' (Cil.kinteger ik 1) in
             if are_equal newE currentEMinusOne then
-              Some (-1)
+              if may_overflow_from min then None else Some (-1)
             else
               None
         in
