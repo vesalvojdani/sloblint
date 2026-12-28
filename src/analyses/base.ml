@@ -314,100 +314,12 @@ struct
     | Lt | Gt | Le | Ge | Eq | Ne -> true
     | _ -> false
 
-  (** The type of the objects that an index into an object of type [t] counts:
-      its element type if [t] is an array type, and otherwise [t] itself,
-      since pointer arithmetic treats an object that is not an array as an array of one element (C11 6.5.6p7). *)
-  let index_elem_typ (t: typ option): typ option =
-    match Option.map Cil.unrollType t with
-    | Some (TArray (et, _, _)) -> Some et
-    | _ -> t
-
-  (** The offset of the sub-object that starts exactly [b] bytes into an object of type [t]:
-      the element of an array or the member of a struct containing that byte, followed by the offset of the sub-object within it.
-      At the sub-object, it descends to its first member or element as long as that is larger than [target_size] bytes,
-      as [ValueDomain.cast_addr] does for a cast to a pointer to a smaller type.
-      [None] if no sub-object starts there: the byte is inside a scalar, in padding, inside a bit-field or a union, or a size is unknown. *)
-  let rec offset_of_bytes ~(target_size: int) (t: typ) (b: Z.t): Offs.t option =
-    let size_of t = try Some (Cilfacade.bytesSizeOf t) with SizeOfError _ -> None in
-    if Z.equal b Z.zero then
-      let larger = match size_of t with Some size -> size > target_size | None -> false in
-      match Cil.unrollType t with
-      | TComp ({cstruct = true; cfields = f :: _; _}, _) when larger && f.fbitfield = None ->
-        Some (`Field (f, Option.default `NoOffset (offset_of_bytes ~target_size f.ftype Z.zero)))
-      | TArray (et, _, _) when larger ->
-        Some (`Index (IdxDom.of_int Z.zero, Option.default `NoOffset (offset_of_bytes ~target_size et Z.zero)))
-      | _ -> Some `NoOffset
-    else
-      match Cil.unrollType t with
-      | TArray (et, _, _) ->
-        begin match size_of et with
-          | Some size when size > 0 ->
-            let size = Z.of_int size in
-            let k = Z.fdiv b size in
-            Option.map (fun o -> `Index (IdxDom.of_int k, o)) (offset_of_bytes ~target_size et (Z.sub b (Z.mul k size)))
-          | _ -> None
-        end
-      | TComp ({cstruct = true; cfields; _}, _) ->
-        let contains f =
-          f.fbitfield = None &&
-          match Cilfacade.fieldBytesOffsetOnly f, size_of f.ftype with
-          | f_offset, Some f_size -> Z.leq (Z.of_int f_offset) b && Z.lt b (Z.of_int (f_offset + f_size))
-          | _, None -> false
-          | exception SizeOfError _ -> false
-        in
-        begin match List.find_opt contains cfields with
-          | Some f ->
-            let f_offset = Z.of_int (Cilfacade.fieldBytesOffsetOnly f) in
-            Option.map (fun o -> `Field (f, o)) (offset_of_bytes ~target_size f.ftype (Z.sub b f_offset))
-          | None -> None
-        end
-      | _ -> None
-
-  (** The offset [n] bytes away from offset [o], which is an offset into an object of type [t],
-      if this position leaves the innermost sub-object that [o] leads to, but not all of the structs that contain it.
-      This is the case for [container_of] with a nested member, which subtracts the offsets of all these steps at once.
-      The types of the steps are used instead of [t], because private data may be stored in an array member of another type.
-      [None] if no sub-object starts there (see {!offset_of_bytes}), if the position depends on an index that is not definite,
-      or if it is after the end of an array whose element [o] leads to, or before the start of an array of characters with a length,
-      because these are ordinary indices out of the bounds of the array. *)
-  let offset_in_enclosing (t: typ) (o: Offs.t) (n: Z.t): Offs.t option =
-    let size_of t = try Some (Cilfacade.bytesSizeOf t) with SizeOfError _ -> None in
-    let is_in t b = Z.geq b Z.zero && (match size_of t with Some size -> Z.lt b (Z.of_int size) | None -> false) in
-    let sub_object t b = offset_of_bytes ~target_size:max_int t b in (* the outermost sub-object that starts there *)
-    let is_string t = match Cil.unrollType t with
-      | TArray (et, len, _) when Cilfacade.isCharType et -> (match Cil.lenOfArray len with len -> len > 0 | exception LenOfArray -> false)
-      | _ -> false
-    in
-    (* [Ok (Some o')] if [o'] is the resulting offset into the object of type [t], [Ok None] if there is none,
-       [Error b] if the position is [b] bytes from the start of this object. *)
-    let rec go t: Offs.t -> (Offs.t option, Z.t) result = function
-      | `NoOffset -> Error n
-      | `Index (i, o') ->
-        let elem = Option.get (index_elem_typ (Some t)) in
-        begin match go elem o', IdxDom.to_int i, size_of elem with
-          | Ok o'', _, _ -> Ok (Option.map (fun o'' -> `Index (i, o'')) o'')
-          | Error b, Some i, Some size -> Error (Z.add (Z.mul i (Z.of_int size)) b)
-          | Error _, _, _ -> Ok None
-        end
-      | `Field (f, o') ->
-        let is_innermost = match o' with `NoOffset | `Index (_, `NoOffset) -> true | _ -> false in
-        let is_index = match o' with `Index _ -> true | _ -> false in
-        match go f.ftype o' with
-        | Ok o'' -> Ok (Option.map (fun o'' -> `Field (f, o'')) o'')
-        | Error b when f.fbitfield <> None -> Ok None
-        | Error b when is_innermost && (is_in f.ftype b || is_index && (Z.geq b Z.zero || is_string f.ftype)) -> Ok None
-        | Error b when is_in f.ftype b -> Ok (Option.map (fun o'' -> `Field (f, o'')) (sub_object f.ftype b))
-        | Error b ->
-          match Cilfacade.fieldBytesOffsetOnly f with
-          | field_offset ->
-            let b = Z.add (Z.of_int field_offset) b in
-            let struct_t = TComp (f.fcomp, []) in
-            if is_in struct_t b then Ok (sub_object struct_t b) else Error b
-          | exception SizeOfError _ -> Ok None
-    in
-    match go t o with
-    | Ok o' -> o'
-    | Error _ -> None
+  let address_is_multiple ~man addr =
+    match Addr.to_var addr with
+    | Some v when man.ask (Q.IsMultiple v) ->
+      if M.tracing then M.tracel "addr" "IsMultiple %a" CilType.Varinfo.pretty v;
+      true
+    | _ -> false
 
   (* Evaluate binop for two abstract values: *)
   (* [t1] is the static type of the first operand, if known; it is needed for [MinusPP]. *)
@@ -416,116 +328,17 @@ struct
     (* We define a conversion function for the easy cases when we can just use
      * the integer domain operations. *)
     let bool_top ik = ID.(join (of_int ik Z.zero) (of_int ik Z.one)) in
-    (* An auxiliary function for ptr arithmetic on array values.
-       [n] counts objects of the target type of the pointer type [t],
-       whereas an index in an offset counts elements of the type declared at that point of the offset (see [index_elem_typ]),
-       so [n] is converted from the size of the one to the size of the other.
-       If the result is not a whole number of elements, but a definite number of bytes,
-       it is the element before that position followed by the sub-object starting there (see [offset_of_bytes]), if there is one;
-       otherwise it is an index that over-approximates the position (see [IdxDom.rescale]). *)
+    (* An auxiliary function for ptr arithmetic: [n] counts objects of the target type of the pointer type [t]. *)
     let addToAddr n (addr:Addr.t) =
-      let n_idx = IdxDom.lift n in
-      let target_typ = match Cil.unrollType t with
-        | TPtr (target, _) -> Some target
-        | _ -> None
-      in
-      (* [n] in bytes, if definite *)
-      let n_bytes =
-        match target_typ with
-        | Some target ->
-          begin match IdxDom.to_int n_idx, Cilfacade.bytesSizeOf target with
-            | Some n, size -> Some (Z.mul n (Z.of_int size))
-            | None, _ -> None
-            | exception SizeOfError _ -> None
-          end
-        | None -> None
-      in
-      let target_size =
-        match target_typ with
-        | Some target -> (try Some (Cilfacade.bytesSizeOf target) with SizeOfError _ -> None)
-        | None -> None
-      in
-      (* Add [n] to an index [i] counting objects of type [elem].
-         The result is [`Index] of the new index and the offset within the element it reaches. *)
-      let add_to_index (elem: typ option) (i: IdxDom.t) =
-        (* Binary operations on pointer types should not generate warnings in SV-COMP *)
-        let@ () = GobRef.wrap AnalysisState.executing_speculative_computations true in
-        let n_elems =
-          match target_typ, elem with
-          | Some target, Some elem -> IdxDom.retype ~from:target ~into:elem n_idx
-          | _, _ -> IdxDom.top ()
-        in
-        let in_element =
-          match n_bytes, elem, target_size with
-          | Some n_bytes, Some elem, Some target_size ->
-            begin match Cilfacade.bytesSizeOf elem with
-              | size when size > 0 ->
-                let size = Z.of_int size in
-                let k = Z.fdiv n_bytes size in
-                Option.map (fun o -> (IdxDom.of_int k, o)) (offset_of_bytes ~target_size elem (Z.sub n_bytes (Z.mul k size)))
-              | _ -> None
-              | exception SizeOfError _ -> None
-            end
-          | _, _, _ -> None
-        in
-        match in_element with
-        | Some (k, o) -> `Index (IdxDom.add i k, o)
-        | None -> `Index (IdxDom.add i n_elems, `NoOffset)
-      in
-      (* adds n to the last offset; [t] is the type of the object the offset leads into *)
-      let rec addToOffset (t:typ option) = function
-        | `Index (i, `NoOffset) ->
-          (* If we have arrived at the last Offset and it is an Index, we add our integer to it *)
-          add_to_index (index_elem_typ t) i
-        | `Field (f, `NoOffset) ->
-          (* If we have arrived at the last Offset and it is a Field,
-           * then a definite number of bytes that stays within its struct leads to the sub-object starting there, if there is one.
-           * In particular, subtracting exactly the field's offset gives the struct itself.
-           * This is to better handle container_of hacks. *)
-          let in_struct =
-            match n_bytes with
-            | Some n_bytes ->
-              let struct_typ = TComp (f.fcomp, []) in
-              let b = Z.add (Z.of_int (Cilfacade.fieldBytesOffsetOnly f)) n_bytes in
-              begin match Cilfacade.bytesSizeOf struct_typ, target_size with
-                | size, Some target_size when Z.leq Z.zero b && Z.lt b (Z.of_int size) && f.fcomp.cstruct -> offset_of_bytes ~target_size struct_typ b
-                | _, _ when Z.equal b Z.zero -> Some `NoOffset
-                | _, _ -> None
-                | exception SizeOfError _ -> None
-              end
-            | None -> None
-          in
-          begin match in_struct with
-            | Some o -> o
-            | None -> `Field (f, add_to_index (index_elem_typ (Some f.ftype)) (IdxDom.of_int Z.zero))
-          end
-        | `Index (i, o) ->
-          `Index(i, addToOffset (index_elem_typ t) o)
-        | `Field (f, o) ->
-          `Field(f, addToOffset (Some f.ftype) o)
-        | `NoOffset ->
-          let is_array = match t with Some t -> Cil.isArrayType t | None -> false in
-          begin match add_to_index (index_elem_typ t) (IdxDom.of_int Z.zero) with
-            | `Index (k, o) when not is_array && IdxDom.to_int k = Some Z.zero ->
-              (* the position is in the object itself, which is not an array *)
-              o
-            | o -> o
-          end
-      in
-      (* Only for arithmetic in bytes, where the program computes a position from the layout.
-         Other pointer arithmetic has to stay in the object, so no assumption is made about what follows it. *)
-      let in_enclosing (x: varinfo) o =
-        match target_typ, n_bytes with
-        | Some target, Some n_bytes when Cil.isVoidType target || Cilfacade.isCharType target -> offset_in_enclosing x.vtype o n_bytes
-        | _, _ -> None
-      in
       match addr with
       | Addr (x, o) ->
-        let o' = match in_enclosing x o with
-          | Some o' -> o'
-          | None -> addToOffset (Some x.vtype) o
+        let target = match Cil.unrollType t with
+          | TPtr (target, _) -> Some target
+          | _ -> None
         in
-        AD.of_mval (x, o')
+        PreValueDomain.PointerArith.add ~target x.vtype o (IdxDom.lift n)
+        |> List.map (fun o -> Addr.of_mval (x, o))
+        |> AD.of_list
       | NullPtr -> AD.of_int n
       | UnknownPtr
       | StrPtr _ ->
@@ -602,18 +415,10 @@ struct
           if AD.is_definite x && AD.is_definite y then
             let ax = AD.choose x in
             let ay = AD.choose y in
-            let handle_address_is_multiple addr = begin match Addr.to_var addr with
-              | Some v when man.ask (Q.IsMultiple v) ->
-                if M.tracing then M.tracel "addr" "IsMultiple %a" CilType.Varinfo.pretty v;
-                None
-              | _ ->
-                Some true
-            end
-            in
             match Addr.semantic_equal ax ay with
             | Some true ->
               if M.tracing then M.tracel "addr" "semantic_equal %a %a" AD.pretty x AD.pretty y;
-              handle_address_is_multiple ax
+              if address_is_multiple ~man ax then None else Some true
             | Some false -> Some false
             | None -> None
           else
@@ -625,40 +430,23 @@ struct
           (* when subtracting pointers to arrays, per 6.5.6 of C-standard if we subtract two pointers to the same array, the difference *)
           (* between them is the difference in subscript *)
           begin
-            (* The difference counts objects of the target type of the pointers,
-               whereas an index counts elements of the type declared at that point of the offset (see [index_elem_typ]). *)
-            let target_typ = match Option.map Cil.unrollType t1 with
-              | Some (TPtr (target, _)) -> Some target
+            (* The difference counts objects of the target type of the pointers, so it is computed from the numbers of bytes from the start of the object. *)
+            let target_size = match Option.map Cil.unrollType t1 with
+              | Some (TPtr (target, _)) -> PreValueDomain.PointerArith.size_of target
               | _ -> None
             in
-            (* [t] is the type of the object the offsets lead into *)
-            let rec calculateDiffFromOffset (t: typ option) x y:value =
-              match x, y with
-              | `Field ((xf:Cil.fieldinfo), xo), `Field((yf:Cil.fieldinfo), yo)
-                when CilType.Fieldinfo.equal xf yf ->
-                calculateDiffFromOffset (Some xf.ftype) xo yo
-              | `Index (i, `NoOffset), `Index(j, `NoOffset) ->
-                begin
-                  let diff = ValueDomain.IndexDomain.sub i j in
-                  let diff = match index_elem_typ t, target_typ with
-                    | Some elem, Some target -> IdxDom.retype ~from:elem ~into:target diff
-                    | _, _ -> IdxDom.top ()
-                  in
-                  match ValueDomain.IndexDomain.to_int diff with
-                  | Some z -> Int(ID.of_int ik z)
-                  | _ -> Int (ID.top_of ik)
-                end
-              | `Index (xi, xo), `Index(yi, yo) when xi = yi -> (* TODO: ID.equal? *)
-                calculateDiffFromOffset (index_elem_typ t) xo yo
-              | _ -> Int (ID.top_of ik)
+            let bytes p =
+              if AD.is_definite p then
+                match AD.choose p with
+                | Addr (x, o) -> Option.map (fun b -> (x, b)) (IdxDom.to_int (Offs.to_index ~typ:x.vtype o))
+                | _ -> None
+              else
+                None
             in
-            if AD.is_definite p1 && AD.is_definite p2 then
-              match Addr.to_mval (AD.choose p1), Addr.to_mval (AD.choose p2) with
-              | Some (x, xo), Some (y, yo) when CilType.Varinfo.equal x y && CilType.Typsig.equal (Cil.typeSig x.vtype) (Cil.typeSig y.vtype) ->
-                calculateDiffFromOffset (Some x.vtype) xo yo
-              | _, _ ->
-                Int (ID.top_of ik)
-            else
+            match bytes p1, bytes p2, target_size with
+            | Some (x, xb), Some (y, yb), Some size when CilType.Varinfo.equal x y && Z.divisible (Z.sub xb yb) size ->
+              Int (ID.of_int ik (Z.divexact (Z.sub xb yb) size))
+            | _, _, _ ->
               Int (ID.top_of ik)
           end
         | Eq ->
@@ -685,6 +473,12 @@ struct
     | NullPtr -> AD.of_int (Offs.to_index o)
     | UnknownPtr
     | StrPtr _ -> AD.singleton x (* TODO: what is right for StrPtr? *)
+
+  (** The addresses at which an object of type [target] is read or written through a pointer to the addresses. See {!PreValueDomain.PointerArith.access}. *)
+  let access_addrs target: AD.t -> AD.t = AD.map (function
+      | Addr (x, o) -> Addr.Addr (x, PreValueDomain.PointerArith.access ~target x.vtype o)
+      | a -> a
+    )
 
 
   (**************************************************************************
@@ -1118,7 +912,8 @@ struct
             (* get definite addrs from vs *)
             let rec to_definite_ad: value list -> AD.t = function
               | [] -> AD.empty ()
-              | Address a :: vs when AD.is_definite a ->
+              | (* Each alternative must cover one concrete address, not an entire summary. *)
+                Address a :: vs when AD.is_definite a && not (address_is_multiple ~man (AD.choose a)) ->
                 AD.union a (to_definite_ad vs)
               | _ :: vs ->
                 to_definite_ad vs
@@ -1208,7 +1003,7 @@ struct
       in
       let b = Mem e, NoOffset in (* base pointer *)
       let t = Cilfacade.typeOfLval b in (* static type of base *)
-      let p = eval_lv ~man st b in (* abstract base addresses *)
+      let p = access_addrs t (eval_lv ~man st b) in (* abstract base addresses *)
       (* pre VLA: *)
       let cast_ok a =
         let open Addr in
@@ -1417,7 +1212,7 @@ struct
       ; edge    = MyCFG.Skip
       ; local   = st
       ; global  = gs
-      ; spawn   = (fun ?(multiple=false) _ -> failwith "Base to_value_domain_ask should never spawn threads. What is going on?")
+      ; spawn   = (fun ?(multiple=false) ~result_lval _ -> failwith "Base to_value_domain_ask should never spawn threads. What is going on?")
       ; split   = (fun _ -> failwith "Base to_value_domain_ask trying to split paths.")
       ; sideg   = (fun g d -> failwith "Base to_value_domain_ask trying to side effect.")
       }
@@ -1976,11 +1771,11 @@ struct
           let t = Cilfacade.typeOf currentE' in
           let ik = Cilfacade.get_ikind t in
           let newE = Basetype.CilExp.replace l' r' currentE' in
-          let currentEPlusOne = BinOp (PlusA, currentE', Cil.kinteger ik 1, t) in
+          let currentEPlusOne = Cilfacade.makeBinOp PlusA currentE' (Cil.kinteger ik 1) in
           if are_equal newE currentEPlusOne then
             Some 1
           else
-            let currentEMinusOne = BinOp (MinusA, currentE', Cil.kinteger ik 1, t) in
+            let currentEMinusOne = Cilfacade.makeBinOp MinusA currentE' (Cil.kinteger ik 1) in
             if are_equal newE currentEMinusOne then
               Some (-1)
             else
@@ -2182,7 +1977,13 @@ struct
     char_array_hack ();
     let rval_val = eval_rv ~man man.local rval in
     let rval_val = VD.mark_jmpbufs_as_copied rval_val in
-    let lval_val = eval_lv ~man man.local lval in
+    let lval_val = match lval with
+      | (Mem _ as b, ofs) ->
+        eval_lv ~man man.local (b, NoOffset)
+        |> access_addrs (Cilfacade.typeOfLval (b, NoOffset))
+        |> ad_concat_map (add_offset_varinfo (convert_offset ~man man.local ofs))
+      | _ -> eval_lv ~man man.local lval
+    in
     (* let sofa = AD.short 80 lval_val^" = "^VD.short 80 rval_val in *)
     (* M.debug ~category:Analyzer @@ sprint ~width:max_int @@ dprintf "%a = %a\n%s" d_plainlval lval d_plainexp rval sofa; *)
     let not_local xs =
@@ -2198,7 +1999,7 @@ struct
        let find_fps e xs = Option.map_default (fun x -> x :: xs) xs (Addr.to_var_must e) in
        let vars = AD.fold find_fps adrs [] in (* filter_map from AD to list *)
        let funs = Seq.filter (fun x -> isFunctionType x.vtype) @@ List.to_seq vars in
-       Seq.iter (fun x -> man.spawn None x []) funs
+       Seq.iter (fun x -> man.spawn ~result_lval:None None x []) funs
      | _ -> ()
     );
     match lval with (* this section ensure global variables contain bottom values of the proper type before setting them  *)
@@ -2401,11 +2202,11 @@ struct
     (* Assign parameters to arguments *)
     let pa = GobList.combine_short fundec.sformals vals in (* TODO: is it right to ignore missing formals/args? *)
     add_to_array_map fundec pa;
-    let new_cpa = CPA.add_list pa st'.cpa in
+    let new_cpa = CPA.add_seq (List.to_seq pa) st'.cpa in
     (* List of reachable variables *)
     let reachable = AD.to_var_may (reachable_vars ~man st (get_ptrs vals)) in
     let reachable = List.filter (fun v -> CPA.mem v st.cpa) reachable in
-    let new_cpa = CPA.add_list_fun reachable (fun v -> CPA.find v st.cpa) new_cpa in
+    let new_cpa = CPA.add_seq (List.to_seq reachable |> Seq.map (fun v -> (v, CPA.find v st.cpa))) new_cpa in (* TODO: is this some kind of Map merge? *)
 
     (* Projection to Precision of the Callee *)
     let p = PU.int_precision_from_fundec fundec in
@@ -2417,7 +2218,7 @@ struct
     let new_weak = WeakUpdates.join st.weak (WeakUpdates.of_list reachable_other_copies) in
     {st' with cpa = new_cpa; weak = new_weak}
 
-  let enter man lval fn args : (D.t * D.t) list =
+  let enter man lval fexp fn args : (D.t * D.t) list =
     [man.local, make_entry man fn args]
 
 
@@ -2565,10 +2366,10 @@ struct
     |> Seq.fold_left SizeDomain.join (SizeDomain.bot ())
 
   let special man (lv:lval option) (f: varinfo) (args: exp list) =
-    let invalidate_ret_lv st =
+    let assign_unknown_ret_lv st =
       Option.map_default (fun lv ->
-        if M.tracing then M.tracel "invalidate" "Invalidating lhs %a for function call %s" d_plainlval lv f.vname;
-        invalidate ~must:true ~deep:false ~man st [Cil.mkAddrOrStartOf lv]
+          set_savetop ~man st (eval_lv ~man st lv)
+            (Cilfacade.typeOfLval lv) (VD.top ())
         ) st lv
     in
     let addr_type_of_exp exp =
@@ -2578,9 +2379,9 @@ struct
     in
     let forks = forkfun man lv f args in
     if M.tracing then if not (List.is_empty forks) then M.tracel "spawn" "Base.special %s: spawning functions %a" f.vname (d_list "," CilType.Varinfo.pretty) (List.map BatTuple.Tuple4.second forks);
-    List.iter (fun (lval, f, args, multiple) -> man.spawn ~multiple lval f args) forks;
     let st: store = man.local in
     let desc = LF.find f in
+    List.iter (fun (lval, f, args, multiple) -> man.spawn ~multiple ~result_lval:lv lval f args) forks;
     let memory_copying dst src n =
       let dest_size = get_size_of_ptr_target man dst in
       let n_intdom = Option.map_default (fun exp -> man.ask (Queries.EvalInt exp)) `Bot n in
@@ -2748,7 +2549,7 @@ struct
       let dest_a, dest_typ = addr_type_of_exp dest in
       let value = VD.zero_init_value dest_typ in
       set ~man st dest_a dest_typ value
-    | Memcpy { dest = dst; src; n; }, _ -> (* TODO: use n *)
+    | Memcpy { dest = dst; src; n; }, _ ->
       memory_copying dst src (Some n)
     | Strcpy { dest = dst; src; n }, _ -> string_manipulation dst src None false None (fun ar1 ar2 -> Array (CArrays.string_copy ar1 ar2 (eval_n n)))
     | Strcat { dest = dst; src; n }, _ -> string_manipulation dst src None false None (fun ar1 ar2 -> Array (CArrays.string_concat ar1 ar2 (eval_n n)))
@@ -2803,7 +2604,7 @@ struct
             publish_all man `Return; (* like normal return *)
             let ask = Analyses.ask_of_man man in
             match ThreadId.get_current ask with
-            | `Lifted tid when ThreadReturn.is_current ask ->
+            | `Lifted tid ->
               ignore @@ Priv.thread_return ask (priv_getg man.global) (priv_sideg man.sideg) tid st
             | _ -> ())
         | _ -> ()
@@ -2900,7 +2701,7 @@ struct
       Option.map_default (fun lv -> set ~man st (eval_lv ~man st lv) (Cilfacade.typeOfLval lv) result) st lv
     (* handling thread creations *)
     | ThreadCreate _, _ ->
-      invalidate_ret_lv man.local (* actual results joined via threadspawn *)
+      man.local (* result is invalidated by the framework after threadspawn *)
     (* handling thread joins... sort of *)
     | ThreadJoin { thread = id; ret_var }, _ ->
       let st' =
@@ -2918,7 +2719,7 @@ struct
           end
         | _      -> invalidate ~must:true ~man st [ret_var]
       in
-      let st' = invalidate_ret_lv st' in
+      let st' = assign_unknown_ret_lv st' in
       Priv.thread_join (Analyses.ask_of_man man) (priv_getg man.global) id st'
     | Unknown, "__goblint_assume_join" ->
       let id = List.hd args in
@@ -2928,7 +2729,7 @@ struct
         | Some lv, `Lifted tid ->
           set ~man st (eval_lv ~man st lv) (Cilfacade.typeOfLval lv) (Thread (ValueDomain.Threads.singleton tid))
         | Some lv, _ ->
-          invalidate_ret_lv st
+          assign_unknown_ret_lv st
         | None, _ ->
           st
       end
@@ -3043,8 +2844,8 @@ struct
           *  else: spawn f
           *)
       in
-      (* invalidate lhs in case of assign *)
-      invalidate_ret_lv st
+      (* assign an unknown value to lhs in case of assign *)
+      assign_unknown_ret_lv st
     in
     if get_bool "sem.noreturn.dead_code" && Cil.hasAttribute "noreturn" f.vattr then raise Deadcode else st
 
@@ -3159,8 +2960,9 @@ struct
     | fd ->
       [make_entry ~thread:true man fd args]
     | exception Not_found ->
-      (* Unknown functions *)
-      let st = special_unknown_invalidate man f args in
+      (* Keep the creator state for evaluating the unknown function's arguments.
+         The framework applies its special transfer after constructing the
+         complete spawned state. *)
       [st]
 
   let threadspawn man ~multiple (lval: lval option) (f: varinfo) (args: exp list) fman: D.t =

@@ -80,6 +80,6 @@ int main() {
 
   // a position inside a scalar starts no member
   char *c = (char *)&g.mid.in + 1 - offsetof(struct outer, mid.in);
-  __goblint_check(c != (char *)&g); // TODO: such a position has no offset
+  __goblint_check(c != (char *)&g);
   return 0;
 }

@@ -166,6 +166,7 @@ struct
   type t = {
     genv: (string, Cabs2cil.envdata * Cil.location) Hashtbl.t;
     global_vars: Cil.varinfo list;
+    types: Cil.typeinfo list;
   }
 
   module VarinfoH = Cilfacade.VarinfoH
@@ -176,8 +177,10 @@ struct
        and incremental update doesn't remove the excess. *)
     let genv = Hashtbl.create (Hashtbl.length Cabs2cil.genvironment) in
     let global_vars = VarinfoH.create 113 in (* Deduplicates varinfos from declarations and definitions. *)
+    let types = ref [] in
     Cil.iterGlobals file (function
         | Cil.GType ({tname; _} as t, loc) ->
+          types := t :: !types;
           let name = "type " ^ tname in
           Hashtbl.replace genv name (Cabs2cil.EnvTyp (TNamed (t, [])), loc)
         | Cil.GCompTag ({cstruct; cname; _} as c, loc)
@@ -200,7 +203,9 @@ struct
         | _ -> ()
       );
     let global_vars = List.of_seq (VarinfoH.to_seq_keys global_vars) in
-    {genv; global_vars}
+    (* Preserve declaration order: a typedef can refer to a typedef defined earlier. *)
+    let types = List.rev !types in
+    {genv; global_vars; types}
 
   let parse_cabs (inv: string): (Cabs.expression, string) result =
     Errormsg.hadErrors := false; (* reset because CIL doesn't *)
@@ -213,7 +218,7 @@ struct
       Errormsg.log "\n"; (* CIL prints garbage without \n before *)
       Error e
 
-  let parse_cil {genv; global_vars} ?(check=true) ~(fundec: Cil.fundec) ~loc (inv_cabs: Cabs.expression): (Cil.exp, string) result =
+  let parse_cil {genv; global_vars; types} ?(check=true) ~(fundec: Cil.fundec) ~loc (inv_cabs: Cabs.expression): (Cil.exp, string) result =
     let env = Hashtbl.copy genv in
     List.iter (fun (v: Cil.varinfo) ->
         Hashtbl.replace env v.vname (Cabs2cil.EnvVar v, v.vdecl)
@@ -239,15 +244,61 @@ struct
     match inv_exp_opt with
     | _ when !Errormsg.hadErrors ->
       Error "hadErrors"
-    | Some inv_exp when not check || Check.checkStandaloneExp ~vars inv_exp ->
+    | Some inv_exp when not check || Check.checkStandaloneExp ~types ~vars inv_exp ->
       Ok inv_exp
     | _ ->
       Error "parse_cil"
 end
 
+let sha256_file f = try Sha256.(to_hex (file f)) with Sys_error _ -> ""
+let sha256_file_cache = BatCache.make_ht ~gen:sha256_file ~init_size:5
+let sha256_file = sha256_file_cache.get
+
+module FileH = BatHashtbl.Make (Basetype.RawStrings)
+
+module FileHashes =
+struct
+  module HashH = FileH
+
+  (* Assumes bijection. *)
+  type t = {
+    file_hashes: string FileH.t;
+    hash_files: string HashH.t;
+  }
+
+  let create (): t = {
+    file_hashes = FileH.create 3;
+    hash_files = HashH.create 3;
+  }
+
+  let of_list (l: (string * string) list): t =
+    let {file_hashes; hash_files} as r = create () in
+    List.iter (fun (file, hash) ->
+        FileH.replace file_hashes file hash;
+        HashH.replace hash_files hash file;
+      ) l;
+    r
+
+  let of_locator (locator: _ FileH.t): t =
+    FileH.to_seq_keys locator
+    |> Seq.map (fun file -> (file, sha256_file file))
+    |> List.of_seq
+    |> of_list
+
+  let of_yaml_metadata (metadata: YamlWitnessType.Metadata.t): t =
+    match metadata.task with
+    | Some task -> of_list task.input_file_hashes
+    | None -> create ()
+
+  let find_file_hash ({file_hashes; _}: t) file =
+    FileH.find_opt file_hashes file
+
+  let find_hash_file ({hash_files; _}: t) hash =
+    HashH.find_opt hash_files hash
+end
+
 module Locator (E: Set.OrderedType) =
 struct
-  module FileH = BatHashtbl.Make (Basetype.RawStrings)
   module LocM = BatMap.Make (CilType.Location)
   module ES = BatSet.Make (E)
 
