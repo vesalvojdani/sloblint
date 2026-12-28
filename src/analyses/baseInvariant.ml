@@ -8,6 +8,25 @@ module ID = ValueDomain.ID
 module FD = ValueDomain.FD
 module AD = ValueDomain.AD
 
+(** Whether the offset of the address ends in an index. Pointer arithmetic adds to that index whatever the type of the pointer,
+    so its unit is not known, and an index into an allocated block is ignored.
+    An address without an offset, or whose offset ends in a field, is the start of the value that is stored there. *)
+let ends_in_index (addr: AD.elt): bool =
+  let rec ends_in_index: ValueDomain.Offs.t -> bool = function
+    | `Index (_, `NoOffset) -> true
+    | `Index (_, o)
+    | `Field (_, o) -> ends_in_index o
+    | `NoOffset -> false
+  in
+  match addr with
+  | Addr (_, o) -> ends_in_index o
+  | _ -> false
+
+let rec has_index: offset -> bool = function
+  | Index _ -> true
+  | Field (_, o) -> has_index o
+  | NoOffset -> false
+
 module type Eval =
 sig
   module D: Lattice.S
@@ -60,10 +79,33 @@ struct
       VD.meet old_val new_val
     with Lattice.Uncomparable -> old_val
 
+  (** Whether the lvalue of the type [t] at the address [addr], where [v] is stored, may have another value than [v] converted to [t] and back:
+      see {!VD.read_unknown}, or the lvalue is narrower than the integer [v], which does not fit into it.
+      Then a condition on the lvalue does not refine [v]. *)
+  let is_other_value ~at_index t v =
+    VD.read_unknown ~at_index t v ||
+    match v, Cil.unrollType t with
+    | Int i, (TInt _ | TEnum _ | TPtr _) when Cilfacade.bytesSizeOf t < Cil.bytesSizeOfInt (ID.ikind i) ->
+      let (min, max) = IntDomain.Size.range (Cilfacade.get_ikind t) in
+      not (GobOption.exists (Z.leq min) (ID.minimal i) && GobOption.exists (Z.geq max) (ID.maximal i))
+    | _, _ -> false
+
+  (** Whether at some address of the lvalue [x] there is a value that a condition on [x] does not refine. *)
+  let reads_other_value ~man st x =
+    match x with
+    | Var _, _ -> false
+    | Mem _, off ->
+      let addrs = eval_lv ~man st x in
+      let t = Cilfacade.typeOfLval x in
+      not (AD.is_top addrs) && AD.exists (function
+          | Addr mval as addr -> is_other_value ~at_index:(has_index off || ends_in_index addr) t (get_mval ~man st mval None)
+          | _ -> false
+        ) addrs
+
   let refine_lv_fallback man st lval value tv =
     if M.tracing then M.tracec "invariant" "Restricting %a with %a" d_lval lval VD.pretty value;
     let addr = eval_lv ~man st lval in
-    if (AD.is_top addr) then st
+    if AD.is_top addr || reads_other_value ~man st lval then st
     else
       let old_val = get ~man st addr None in (* None is ok here, we could try to get more precise, but this is ok (reading at unknown position in array) *)
       let t_lval = Cilfacade.typeOfLval lval in
@@ -91,15 +133,21 @@ struct
 
   let refine_lv man st c x c' pretty exp =
     let set' lval v st = set st (eval_lv ~man st lval) (Cilfacade.typeOfLval lval) ~lval_raw:lval v ~man in
+    (* The value that is stored at [x] and [v] may exclude each other only at the type of the stored value. *)
+    let set_or_contra v st =
+      let st' = set' x v st in
+      if is_some_bot (get ~man st' (eval_lv ~man st' x) None) then contra st else st'
+    in
     let default () =
       (* For accesses via pointers in complicated case, no refinement yet *)
       let old_val = eval_rv_lval_refine ~man st exp x in
       let old_val = map_oldval old_val (Cilfacade.typeOfLval x) in
       let v = apply_invariant ~old_val ~new_val:c' in
       if is_some_bot v then contra st
+      else if reads_other_value ~man st x then st
       else (
         if M.tracing then M.tracel "inv" "improve lval %a from %a to %a (c = %a, c' = %a)" d_lval x VD.pretty old_val VD.pretty v pretty c VD.pretty c';
-        set' x v st
+        set_or_contra v st
       )
     in
     match x with
@@ -131,16 +179,20 @@ struct
                 let st = set' lv lval_a st in
                 let orig = PreValueDomain.Addr.Mval.add_offset base_mval original_offset in
                 let old_val = get_mval ~man st orig None in
-                let old_val = VD.cast ~kind:Internal (Cilfacade.typeOfLval x) old_val in (* needed as the type of this pointer may be different *) (* TODO: proper castkind *)
+                let at_index = has_index off || ends_in_index (Addr orig) in
+                let is_other_value = is_other_value ~at_index (Cilfacade.typeOfLval x) old_val in
+                let old_val = VD.read_at ~at_index (Cilfacade.typeOfLval x) old_val in (* needed as the type of this pointer may be different *)
                 (* this what I would originally have liked to do, but eval_rv_lval_refine uses queries and thus stale values *)
                 (* let old_val = eval_rv_lval_refine ~man st exp x in *)
                 let old_val = map_oldval old_val (Cilfacade.typeOfLval x) in
                 let v = apply_invariant ~old_val ~new_val:c' in
                 if is_some_bot v then
                   Some (D.join acc (try contra st with Analyses.Deadcode -> D.bot ()))
+                else if is_other_value then
+                  Some (D.join acc st)
                 else (
                   if M.tracing then M.tracel "inv" "improve lval %a from %a to %a (c = %a, c' = %a)" d_lval x VD.pretty old_val VD.pretty v pretty c VD.pretty c';
-                  Some (D.join acc (set' x v st))
+                  Some (D.join acc (try set_or_contra v st with Analyses.Deadcode -> D.bot ()))
                 )
               | _ -> None
             )

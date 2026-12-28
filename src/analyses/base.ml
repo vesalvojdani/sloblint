@@ -580,7 +580,7 @@ struct
         | Int _ ->
           let at = AD.type_of addrs in
           if Cil.isArithmeticType at then
-            VD.cast ~kind:Internal at x (* TODO: proper castkind *)
+            VD.read_at at x
           else
             x
         | _ -> x
@@ -1019,7 +1019,12 @@ struct
 
   and eval_rv_base_lval ~eval_lv ~man (st: store) (exp: exp) (lv: lval): value =
     match lv with
-    | (Var v, ofs) -> get ~man st (eval_lv ~man st (Var v, ofs)) (Some exp)
+    | (Var v, ofs) ->
+      begin match get ~man st (eval_lv ~man st (Var v, ofs)) (Some exp) with
+        | Address _ as value when VD.read_unknown (Cilfacade.typeOfLval lv) value ->
+          VD.top_value (Cilfacade.typeOfLval lv) (* a pointer that was written over integers narrower than a pointer *)
+        | value -> value
+      end
     (* | Lval (Mem e, ofs) -> get ~man st (eval_lv ~man (Mem e, ofs)) *)
     | (Mem e, ofs) ->
       (*if M.tracing then M.tracel "cast" "Deref: lval: %a" d_plainlval lv;*)
@@ -1062,14 +1067,21 @@ struct
       let lookup_with_offs addr =
         let v = (* abstract base value *)
           if cast_ok addr then
-            get_addr ~man ~top:(VD.top_value t) st addr (Some exp)  (* downcasts are safe *)
+            let v = get_addr ~man ~top:(VD.top_value t) st addr (Some exp) in (* downcasts are safe *)
+            if VD.read_unknown ~at_index:(BaseInvariant.ends_in_index addr) t v then VD.top_value t else v (* [cast_ok] accepts every type in an allocated block, which has no type of its own *)
           else
             VD.top () (* upcasts not! *)
         in
         let v' = VD.cast ~kind:Internal t v in (* cast to the expected type (the abstract type might be something other than t since we don't change addresses upon casts!) *) (* TODO: proper castkind *)
         if M.tracing then M.tracel "cast" "Ptr-Deref: cast %a to %a = %a!" VD.pretty v d_type t VD.pretty v';
         let v' = VD.eval_offset (Queries.to_value_domain_ask (Analyses.ask_of_man man)) v' (convert_offset ~man st ofs) (Some exp) None t in (* handle offset *)
-        v'
+        (* A field or element may have been written at another type.
+           An index in [ofs] counts elements of the lvalue's array type, but [VD.eval_offset] takes it in elements of the stored array. *)
+        let at_index = BaseInvariant.has_index ofs in
+        match ofs, v' with
+        | (Field _ | Index _), (Int _ | Float _) -> VD.read_at ~at_index (Cilfacade.typeOfLval lv) v'
+        | (Field _ | Index _), Address _ when VD.read_unknown ~at_index (Cilfacade.typeOfLval lv) v' -> VD.top_value (Cilfacade.typeOfLval lv)
+        | _, _ -> v'
       in
       AD.fold (fun a acc -> VD.join acc (lookup_with_offs a)) p (VD.bot ())
 
