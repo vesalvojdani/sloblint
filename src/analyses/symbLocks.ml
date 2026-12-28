@@ -3,19 +3,13 @@
     @see <https://doi.org/10.1145/2970276.2970337> Static race detection for device drivers: the Goblint approach. Section 5 and 6. *)
 
 module LF = LibraryFunctions
-module LP = SymbLocksDomain.LockingPattern
-module Exp = SymbLocksDomain.Exp
-module ILock = SymbLocksDomain.ILock
+module Path = SymbLocksDomain.Path
+module Lock = SymbLocksDomain.Lock
 module VarEq = VarEq.Spec
 
-module PS = SetDomain.ToppedSet (LP) (struct let topname = "All" end)
-
 open GoblintCil
-open Pretty
 open Analyses
 
-(* Note: This is currently more conservative than varEq --- but
-   it should suffice for tests. *)
 module Spec =
 struct
   include Analyses.DefaultSpec
@@ -36,156 +30,84 @@ struct
   let invalidate may_change st =
     D.filter (fun e -> not (may_change e)) st
 
-  let assign man lval rval = invalidate (VarEq.may_change (Analyses.ask_of_man man) lval) man.local
+  let write man lval = invalidate (VarEq.may_change (Analyses.ask_of_man man) lval) man.local
 
-  let return man exp fundec =
-    let rm list acc = List.fold_left (Fun.flip D.remove_var) acc list in
-    rm fundec.slocals (rm fundec.sformals man.local)
+  let assign man lval rval = write man lval
 
-  let enter man lval fexp f args = [(man.local,man.local)]
+  let return man exp fundec = invalidate (VarEq.has_own_var fundec) man.local
+
+  let enter man lval fexp f args = [(man.local, invalidate (VarEq.has_own_var f) man.local)]
   let combine_env man lval fexp f args fc au f_ask = au
-  let combine_assign man lval fexp f args fc st2 f_ask = man.local
+  let combine_assign man lval fexp f args fc st2 f_ask =
+    Option.fold ~none:man.local ~some:(write man) lval
 
-  let get_locks e st =
-    let add_perel x xs =
-      match LP.from_exps e x with
-      | Some x -> PS.add x xs
-      | None -> xs
-    in
-    D.fold add_perel st (PS.empty ())
-
-  let get_all_locks (ask: Queries.ask) e st : PS.t =
-    let exps =
-      match ask.f (Queries.EqualSet e) with
-      | a when not (Queries.ES.is_bot a) -> Queries.ES.add e a
-      | _ -> Queries.ES.singleton e
-    in
-    if M.tracing then M.tracel "symb_locks" "get_all_locks exps %a = %a" d_plainexp e Queries.ES.pretty exps;
-    if M.tracing then M.tracel "symb_locks" "get_all_locks st = %a" D.pretty st;
-    let add_locks x xs = PS.union (get_locks x st) xs in
-    let r = Queries.ES.fold add_locks exps (PS.empty ()) in
-    if M.tracing then M.tracel "symb_locks" "get_all_locks %a = %a" d_plainexp e PS.pretty r;
-    r
-
-  let same_unknown_index (ask: Queries.ask) exp slocks =
-    let uk_index_equal = Queries.must_be_equal ask in
-    let lock_index ei ee x xs =
-      match Exp.one_unknown_array_index x with
-      | Some (true, i, e) when uk_index_equal ei i ->
-        PS.add (zero, ee, e) xs
-      | _ -> xs
-    in
-    match Exp.one_unknown_array_index exp with
-    | Some (_, i, e) -> D.fold (lock_index i e) slocks (PS.empty ())
-    | _ -> PS.empty ()
+  let event man e oman =
+    match e with
+    | Events.Longjmped { lval = Some lval } -> write man lval
+    | _ -> man.local
 
   let special man lval f arglist =
-    let desc = LF.find f in
-    match desc.special arglist, f.vname with
-    | Lock { lock; _ }, _ ->
-      D.add (Analyses.ask_of_man man) lock man.local
-    | Unlock lock, _ ->
-      D.remove (Analyses.ask_of_man man) lock man.local
-    | _, _ ->
-      invalidate (VarEq.may_change_by_call (Analyses.ask_of_man man) lval f arglist) man.local
-
+    let ask = Analyses.ask_of_man man in
+    let st = match (LF.find f).special arglist with
+      | Lock { lock; try_ = false; write = true; _ } -> D.add ask lock man.local (* not for other locks, which may have failed or be held by several readers *)
+      | Unlock lock -> D.remove ask lock man.local
+      | _ -> man.local
+    in
+    invalidate (VarEq.may_change_by_call ask lval f arglist) st
 
   module A =
   struct
-    module PLock =
-    struct
-      include CilType.Offset
-      let name () = "p-lock"
-
-      let pretty = d_offset (text "*")
-      include Printable.SimplePretty (
-        struct
-          type nonrec t = t
-          let pretty = pretty
-        end
-        )
-    end
-    module E = Printable.Either (PLock) (ILock)
-    include SetDomain.Make (E)
+    include SetDomain.Make (Lock)
 
     let name () = "symblock"
     let may_race lp lp2 = disjoint lp lp2
     let should_print lp = not (is_empty lp)
   end
 
-  let add_per_element_access man e rw =
-    (* Per-element returns a triple of exps, first are the "element" pointers,
-       in the second and third positions are the respectively access and mutex.
-       Access and mutex expressions have exactly the given "elements" as "prefixes".
-
-       To know if a access-mutex pair matches our per-element pattern we listify
-       the offset (adding dereferencing to our special offset type). Then we take
-       the longest common prefix till a dereference and check if the rest is "concrete".
-    *)
-    let one_perelem (e,a,l) xs =
-      (* ignore (printf "one_perelem (%a,%a,%a)\n" Exp.pretty e Exp.pretty a Exp.pretty l); *)
-      if M.tracing then M.tracel "symb_locks" "one_perelem (%a,%a,%a)" Exp.pretty e Exp.pretty a Exp.pretty l;
-      match Exp.fold_offs (Exp.replace_base (dummyFunDec.svar,`NoOffset) e l) with
-      | Some (v, o) ->
-        (* ignore (printf "adding lock %s\n" l); *)
-        A.add (`Left o) xs
-      | None -> xs
-    in
-    (* Array lockstep also returns a triple of exps. Second and third elements in
-       triples are access and mutex exps. Common index is replaced with *.
-       First element is unused.
-
-       To find if this pattern matches, we try to separate the base variable and
-       the index from both -- access exp and mutex exp. We check if indexes match
-       and the rest is concrete. Then replace the common index with *. *)
-    let one_lockstep (_,a,m) xs =
-      match m with
-      | AddrOf (Var v,o) ->
-        let lock = ILock.of_mval (v, o) in
-        A.add (`Right lock) xs
-      | _ ->
-        Messages.info ~category:Unsound "Internal error: found a strange lockstep pattern.";
-        xs
-    in
-    let do_perel e xs =
-      match get_all_locks (Analyses.ask_of_man man) e man.local with
-      | a
-        when not (PS.is_top a || PS.is_empty a)
-        -> PS.fold one_perelem a xs
-      | _ -> xs
-    in
-    let do_lockstep e xs =
-      match same_unknown_index (Analyses.ask_of_man man) e man.local with
-      | a
-        when not (PS.is_top a || PS.is_empty a)
-        -> PS.fold one_lockstep a xs
-      | _ -> xs
-    in
-    let matching_exps =
-      Queries.ES.meet
-        (match man.ask (Queries.EqualSet e) with
-         | es when not (Queries.ES.is_top es || Queries.ES.is_empty es)
-           -> Queries.ES.add e es
-         | _ -> Queries.ES.singleton e)
-        (match man.ask (Queries.Regions e) with
-         | ls when not (Queries.LS.is_top ls || Queries.LS.is_empty ls)
-           -> let add_exp x xs =
-                try Queries.ES.add (Mval.Exp.to_cil_exp x) xs
-                with Lattice.BotValue -> xs
-           in begin
-             try Queries.LS.fold add_exp ls (Queries.ES.singleton e)
-             with Lattice.TopValue -> Queries.ES.top () end
-         | _ -> Queries.ES.singleton e)
-    in
-    Queries.ES.fold do_lockstep matching_exps
-      (Queries.ES.fold do_perel matching_exps (A.empty ()))
-
   let access man (a: Queries.access) =
     match a with
-    | Point ->
+    | Point
+    | Memory {kind = Free; _} (* the block may have more elements than the one that [exp] points to *)
+    | Memory {reach = true; _} -> (* the memory may be behind a pointer in the object that [exp] points to *)
       A.empty ()
     | Memory {exp = e; _} ->
-      add_per_element_access man e false
+      let ask = Analyses.ask_of_man man in
+      let equal_paths = List.filter_map Path.of_address (D.equal_exps ask e) in
+      (* A library function may access more than the object that its argument points to, for example a whole array. *)
+      let from_start = match man.edge with
+        | MyCFG.Proc (_, _, args) -> List.exists (CilType.Exp.equal e) args
+        | _ -> false
+      in
+      (* The only cell from which the accessed memory can be reached.
+         The region analysis separates the blocks of different array elements, so such a block determines the index of its cell.
+         If there are two cells, then it does not: each thread may hold the mutex with the index of the cell that it uses. *)
+      let region_paths = match ask.f (Regions e) with
+        | ls when not (Queries.LS.is_top ls) && Queries.LS.cardinal ls = 1 ->
+          let (v, o) = Queries.LS.choose ls in
+          let lval = (Var v, Offset.Exp.to_cil o) in
+          begin match Cilfacade.typeOfLval lval with
+            | t when not (isPointerType t) -> [] (* The region of a part of a variable is this part, which is not a cell. *)
+            | _
+            | exception Cilfacade.TypeOfError _ (* with an offset in the block that the cell points to *)
+              -> [Path.memory lval []]
+          end
+        | _ -> []
+      in
+      let element_paths = if from_start then region_paths else equal_paths @ region_paths in
+      let is_unique v = v.vglob && not (ask.f (IsMultiple v)) in
+      let must_be_equal = Queries.must_be_equal ask in
+      (* Other threads may have changed the expression of a shared lock since it was taken. *)
+      D.fold (fun lock acc ->
+          if VarEq.is_shared ask lock then
+            acc
+          else
+            match Path.of_address lock with
+            | None -> acc
+            | Some lock ->
+              List.filter_map (fun e -> Lock.in_same_struct ~from_start e lock) equal_paths
+              @ List.filter_map (fun e -> Lock.with_same_index ~must_be_equal ~is_unique e lock) element_paths
+              |> List.fold_left (fun acc lock -> A.add lock acc) acc
+        ) man.local (A.empty ())
 end
 
 let _ =
