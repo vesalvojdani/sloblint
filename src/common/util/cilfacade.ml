@@ -415,6 +415,31 @@ let typeSigBlendAttributes baseAttrs =
   let (_, _, contageous) = partitionAttributes ~default:AttrName baseAttrs in
   typeSigAddAttrs contageous
 
+(** Whether [p] holds for an lvalue that the evaluation of [e] reads, including the pointers and indices in [e]. *)
+let exists_read p e =
+  let visitor = object
+    inherit nopCilVisitor
+    method! vexpr = function
+      | Lval lval when p lval -> raise Stdlib.Exit
+      | SizeOfE _
+      | AlignOfE _ -> SkipChildren (* operand is not evaluated *)
+      | _ -> DoChildren
+  end
+  in
+  match visitCilExpr visitor e with
+  | _ -> false
+  | exception Stdlib.Exit -> true
+
+(** Whether two reads of [lval] may yield different values although the reading thread does not write it in between:
+    another thread may write an atomic object without a data race and a volatile object may change at any time. *)
+let is_volatile_or_atomic lval =
+  match typeAttrs (typeOfLval lval) with
+  | attrs -> hasAttribute "volatile" attrs || hasAttribute "atomic" attrs
+  | exception TypeOfError _ -> true
+
+(** Whether [e] may have another value when it is evaluated again, so [e] must not be considered equal to itself. *)
+let reads_volatile_or_atomic = exists_read is_volatile_or_atomic
+
 
 (** @raise SizeOfError *)
 let bytesSizeOf t =
