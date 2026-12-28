@@ -523,11 +523,17 @@ struct
       | x::xs, y::ys -> fold_left2 f (f r x y) xs ys
       | _ -> r
     in
+    (* In a recursive call, the variables of f in the arguments and in the state of the caller belong to another activation. *)
+    let has_outer_var exp = List.exists (fun v -> Basetype.CilExp.occurs v exp) (f.sformals @ f.slocals) in
     let assign_one_param st v exp =
-      assign_eq (Analyses.ask_of_man man) (Cil.var v) exp st
+      if has_outer_var exp then
+        st
+      else
+        assign_eq (Analyses.ask_of_man man) (Cil.var v) exp st
     in
     let nst =
-      try fold_left2 assign_one_param man.local f.sformals args
+      let st = D.filter (fun exp -> not (has_outer_var exp)) man.local in
+      try fold_left2 assign_one_param st f.sformals args
       with SetDomain.Unsupported _ -> (* ignore varargs fr now *) D.top ()
     in
     match D.is_bot man.local with
