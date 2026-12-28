@@ -453,7 +453,11 @@ struct
         let range = if xl >=. Ints_t.zero then (Ints_t.zero, Ints_t.min xu b) else (Ints_t.max xl (Ints_t.neg b), Ints_t.min (Ints_t.max (pos xl) (pos xu)) b) in
         meet ik (bit Ints_t.rem ik (x, y)) [range]
     in
-    binop x y interval_rem
+    (* The divisor 0 has no range. Like the 0 in a larger interval, it is ignored if there are other divisors. *)
+    let is_zero (yl, yu) = yl =. Ints_t.zero && yu =. Ints_t.zero in
+    match x, List.filter (fun y -> not (is_zero y)) y with
+    | _ :: _, [] when y <> [] -> top_of ik
+    | _, y -> binop x y interval_rem
 
   let cast_to ~kind ?from_ik ?no_ov ik x = norm_intvs ~cast:true ik x
 
