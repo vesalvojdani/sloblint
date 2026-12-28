@@ -470,10 +470,15 @@ struct
     | x when is_top x -> Invariant.top ()
     | Some (c, m) when m =: Z.zero ->
       IntInvariant.of_int e ik c
+    | Some (_, m) when m >: snd (range ik) -> (* cannot be written as a constant of the type *)
+      Invariant.top ()
     | Some (c, m) ->
       let open Cil in
-      let (c, m) = BatTuple.Tuple2.mapn (fun a -> kintegerCilint ik a) (c, m) in
-      Invariant.of_exp (BinOp (Eq, (BinOp (Mod, e, m, TInt(ik,[]))), c, intType))
+      let remainder_is c = Invariant.of_exp (BinOp (Eq, (BinOp (Mod, e, kintegerCilint ik m, TInt(ik,[]))), kintegerCilint ik c, intType)) in
+      if c =: Z.zero || not (isSigned ik) then
+        remainder_is c
+      else
+        Invariant.(remainder_is c || remainder_is (c -: m)) (* C's remainder of a negative number is not positive. *)
     | None -> Invariant.none
 
   let arbitrary ik =
