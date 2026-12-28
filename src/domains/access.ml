@@ -304,6 +304,43 @@ let rec add_distribute_outer ~side ~side_empty (ts: typsig) (o: Offset.Unit.t) =
 
   if M.tracing then M.traceu "access" "add_distribute_outer"
 
+(** The bits of field [f] at offset [o] in it, from the start of its struct or union: the first one, and the one after the last one if it is known.
+    Those of a bit-field are the bits of its memory location: in a struct, all adjacent bit-fields of non-zero width (C11 3.14). *)
+let rec field_bits (f: fieldinfo) (o: Offset.Unit.t): int * int option =
+  let start = Cilfacade.fieldBitsOffsetOnly f in
+  match f.fbitfield, o with
+  | Some width, _ ->
+    let is_bits g = GobOption.exists (fun width -> width > 0) g.fbitfield in
+    let rec sequence = function
+      | g :: _ as gs when is_bits g ->
+        let bits, gs' = BatList.span is_bits gs in
+        if List.exists (CilType.Fieldinfo.equal f) bits then bits else sequence gs'
+      | _ :: gs -> sequence gs
+      | [] -> [f]
+    in
+    let bits = if f.fcomp.cstruct then sequence f.fcomp.cfields else [f] in
+    let last = BatList.last bits in
+    (Cilfacade.fieldBitsOffsetOnly (List.hd bits), Some (Cilfacade.fieldBitsOffsetOnly last + Option.value last.fbitfield ~default:width))
+  | None, `Field (g, o') ->
+    let first, after = field_bits g o' in
+    (start + first, Option.map ((+) start) after)
+  | None, _ -> (* all elements of an array *)
+    (start, Option.map (fun size -> start + 8 * Z.to_int size) (PointerArith.size_of f.ftype))
+
+(** Whether two memory locations in one object or block may overlap. All elements of an array are one memory location. *)
+let rec may_overlap (o1: Offset.Unit.t) (o2: Offset.Unit.t): bool =
+  match o1, o2 with
+  | `Index ((), o1'), `Index ((), o2') -> may_overlap o1' o2'
+  | `Field (f1, o1'), `Field (f2, o2') when CilType.Fieldinfo.equal f1 f2 -> may_overlap o1' o2'
+  | `Field (f1, o1'), `Field (f2, o2') when CilType.Compinfo.equal f1.fcomp f2.fcomp ->
+    begin match field_bits f1 o1', field_bits f2 o2' with
+      | (first1, after1), (first2, after2) ->
+        let is_before after first = GobOption.exists (fun after -> after <= first) after in
+        not (is_before after1 first2 || is_before after2 first1)
+      | exception Cil.SizeOfError _ -> true
+    end
+  | _, _ -> true (* one contains the other, or the block is used at different types, whose positions in it are not known *)
+
 (** Type of the memory accessed through expression [e], if known.
     The access is through [e] as a pointer, usually [&lval]. *)
 let access_type (e: exp): typ option =
