@@ -127,6 +127,34 @@ let test_merge_stages _ =
     [ns [Name.of_var gs]; ns [gf]; nsb [Name.of_var h]; ns [Name.of_var c]];
   eq_names ch (closure tbl (ns [Name.of_var gs]))
 
+(* [closure] joins every class once. Its definition: join every class that overlaps a name, until nothing changes. *)
+let test_closure_definition _ =
+  let definition find s =
+    let step s = Names.fold (fun e acc -> match e with
+        | `Left ((v, _) as n) when not (is_unknown v) ->
+          Part.fold (fun c acc -> if Names.exists (Elt.overlap e) c then Names.join (Names.instance n c) acc else acc) (find v) acc
+        | _ -> acc) s s
+    in
+    let rec fix s = let s' = step s in if Names.equal s s' then s else fix s' in
+    fix s
+  in
+  let elem = mkCompInfo true "elem" (fun _ -> [("x", intPtrType, None, [], locUnknown); ("y", TArray (intPtrType, Some (integer 4), []), None, [], locUnknown);
+                                             ("z", TArray (intPtrType, Some (integer 4), []), None, [], locUnknown)]) [] in
+  let global k = makeGlobalVar (Printf.sprintf "a%d" k) (TArray (TComp (elem, []), Some (integer 4), [])) in
+  let paths = [NoOffset; Field (fld elem "x", NoOffset); Field (fld elem "y", NoOffset); Field (fld elem "y", Index (zero, NoOffset)); Field (fld elem "y", Index (Lval (var i), NoOffset)); Field (fld elem "z", Index (zero, NoOffset))] in
+  let structs = List.init 3 (fun k -> makeGlobalVar (Printf.sprintf "s%d" k) (TComp (elem, []))) in
+  let names = Array.of_list (unknown ()
+                             :: List.concat_map (fun v -> List.map (name v) paths) structs
+                             @ List.concat_map (fun v -> List.concat_map (fun e -> List.map (fun o -> name v (Index (e, o))) paths) [zero; one; Lval (var i)]) (List.init 3 global)) in
+  let rand = Random.State.make [|76|] in
+  let some_names k = ns (List.init (1 + Random.State.int rand k) (fun _ -> names.(Random.State.int rand (Array.length names)))) in
+  let to_class s = match Names.one_symbolic s with Some n -> Names.element_class n | None -> Some (Names.map_names Name.cut_first_index s) in
+  for _ = 1 to 5000 do
+    let find = (stored (List.filter_map (fun _ -> to_class (some_names 3)) (List.init (Random.State.int rand 8) Fun.id))).find in
+    let s = some_names 3 in
+    eq_names (definition find s) (closure find s)
+  done
+
 let d0 = D.set q (nsb [Name.of_var l]) (D.set p (Names.fresh ()) (D.entry ()))
 
 let class_is c = function Some c' -> Names.equal c c' | None -> false
@@ -339,6 +367,7 @@ let tests =
     "partition" >:: test_partition;
     "unknown_no_connect" >:: test_unknown_no_connect;
     "merge_stages" >:: test_merge_stages;
+    "closure_definition" >:: test_closure_definition;
     "link" >:: test_link;
     "private_top" >:: test_private_top;
     "classify" >:: test_classify;
