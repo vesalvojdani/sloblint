@@ -11,6 +11,7 @@ type t =
   | SplitBranch of exp * bool (** Used to simulate old branch-based split. *)
   | AssignSpawnedThread of lval * ThreadIdDomain.Thread.t (** Assign spawned thread's ID to lval. *)
   | Access of {exp: CilType.Exp.t; ad: Queries.AD.t; kind: AccessKind.t; atomic: bool; reach: bool}
+  | ReadExps of CilType.Exp.t list (** Emitted at a call for the function expression, and for the arguments if no called function is known. *)
   | Assign of {lval: CilType.Lval.t; exp: CilType.Exp.t} (** Used to simulate old [man.assign]. *) (* TODO: unused *)
   | UpdateExpSplit of exp (** Used by expsplit analysis to evaluate [exp] on post-state. *)
   | Assert of exp
@@ -25,7 +26,8 @@ let emit_on_deadcode = function
   | Unlock _ (* Privatization must still publish. *)
   | Escape _ (* Privatization must still handle escapes. *)
   | EnterMultiThreaded (* Privatization must still publish. *)
-  | Access _ -> (* Protection and races must still consider access. *)
+  | Access _ (* Protection and races must still consider access. *)
+  | ReadExps _ -> (* Emits [Access]. *)
     true
   | Lock _ (* Doesn't need to publish. *)
   | SplitBranch _ (* only emitted in split, which is never dead. *)
@@ -48,6 +50,7 @@ let pretty () = function
   | SplitBranch (exp, tv) -> dprintf "SplitBranch (%a, %B)" d_exp exp tv
   | AssignSpawnedThread (lval, tid) -> dprintf "AssignSpawnedThread (%a, %a)" d_lval lval ThreadIdDomain.Thread.pretty tid
   | Access {exp; ad; kind; atomic; reach} -> dprintf "Access {exp=%a; ad=%a; kind=%a; atomic=%B; reach=%B}" CilType.Exp.pretty exp Queries.AD.pretty ad AccessKind.pretty kind atomic reach
+  | ReadExps exps -> dprintf "ReadExps [%a]" (d_list ", " d_exp) exps
   | Assign {lval; exp} -> dprintf "Assign {lval=%a, exp=%a}" CilType.Lval.pretty lval CilType.Exp.pretty exp
   | UpdateExpSplit exp -> dprintf "UpdateExpSplit %a" d_exp exp
   | Assert exp -> dprintf "Assert %a" d_exp exp
