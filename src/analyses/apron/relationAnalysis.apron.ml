@@ -162,12 +162,15 @@ struct
         let rel'' = RD.remove_vars st'.rel [RV.local v_out] in (* remove temporary g#out *)
         {st' with rel = rel''}
       )
-    | (Mem v, NoOffset) ->
-      let ad = ask.f (Queries.MayPointTo v) in
+    | (Mem _, _) ->
+      let ad = ask.f (Queries.MayPointTo (mkAddrOf lv)) in
+      let same_type v = CilType.Typsig.equal (typeSig v.vtype) (typeSig (Cilfacade.typeOfLval lv)) in
       Queries.AD.fold (fun addr acc ->
           match addr with
-          | ValueDomain.Addr.Addr mval ->
-            D.join acc (assign_to_global_wrapper ask getg sideg st (ValueDomain.Addr.Mval.to_cil mval) f)
+          | ValueDomain.Addr.Addr (v, `NoOffset) when same_type v ->
+            D.join acc (assign_to_global_wrapper ask getg sideg st (Cil.var v) f)
+          | ValueDomain.Addr.Addr (v, _) -> (* also with an offset v is the target, e.g. for p[0], but the value may be of another type or a part of v *)
+            D.join acc (assign_to_global_wrapper ask getg sideg st (Cil.var v) (fun st v -> RD.forget_vars st.rel [RV.local v]))
           | UnknownPtr | NullPtr | StrPtr _ ->
             D.join acc st (* Ignore assign *)
         ) ad (D.bot ())
