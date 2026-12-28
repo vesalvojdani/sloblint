@@ -532,12 +532,10 @@ struct
       if Queries.AD.is_top tainted || ThreadFlag.has_ever_been_multi (Analyses.ask_of_man man) then
         D.top ()
       else
-        let taint_exp =
-          Queries.AD.to_mval tainted
-          |> List.map Addr.Mval.to_cil_exp
-          |> Queries.ES.of_list
-        in
-        D.filter (fun exp -> not (Queries.ES.mem exp taint_exp)) man.local
+        (* Offsets are ignored because a write may also change memory behind its address, e.g. in a library function. *)
+        List.fold_left (fun st v ->
+            remove (Analyses.ask_of_man man) (Cil.var v) st
+          ) man.local (Queries.AD.to_var_may tainted)
     in
     let d = D.meet au d_local in
     match D.is_bot man.local with
