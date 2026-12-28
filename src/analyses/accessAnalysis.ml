@@ -47,11 +47,20 @@ struct
       if deref && Cil.isPointerType (Cilfacade.typeOf exp) then (* avoid dereferencing integers to unknown pointers, which cause many spurious type-based accesses *)
         do_access man kind atomic reach exp;
       if M.tracing then M.tracei "access" "distribute_access_exp";
-      Access.distribute_access_exp (do_access man Read false false) exp;
+      Access.distribute_access_exp (fun e ->
+          let atomic = match e with
+            | AddrOf lval -> Access.is_atomic_lval lval
+            | _ -> false
+          in
+          do_access man Read atomic false e
+        ) exp;
       if M.tracing then M.traceu "access" "distribute_access_exp";
     );
     if M.tracing then M.traceu "access" "access_one_top"
 
+  (** Write to [lval] by an assignment. *)
+  let access_assigned_lval ?force man lval =
+    access_one_top ?force ~deref:true ~atomic:(Access.is_atomic_lval lval) man Write false (AddrOf lval)
 
   (** We just lift start state, global and dependency functions: *)
   let startstate v = ()
@@ -69,7 +78,7 @@ struct
   let assign man lval rval : D.t =
     (* ignore global inits *)
     if !AnalysisState.global_initialization then man.local else begin
-      access_one_top ~deref:true man Write false (AddrOf lval);
+      access_assigned_lval man lval;
       access_one_top man Read false rval;
       man.local
     end
@@ -96,7 +105,7 @@ struct
       LibraryDesc.Accesses.iter desc.accs (fun {kind; deep = reach; atomic} exp ->
           access_one_top ~deref:true ~atomic man kind reach exp (* access dereferenced using special accesses *)
         ) arglist;
-      Option.iter (fun x -> access_one_top ~deref:true man Write false (AddrOf x)) lv;
+      Option.iter (access_assigned_lval man) lv;
       List.iter (access_one_top man Read false) arglist; (* always read all argument expressions without dereferencing *)
       man.local
 
@@ -109,14 +118,14 @@ struct
     au
 
   let combine_assign man lv fexp f args fc al f_ask =
-    Option.iter (fun lval -> access_one_top ~deref:true man Write false (AddrOf lval)) lv;
+    Option.iter (access_assigned_lval man) lv;
     man.local
 
 
   let threadspawn man  ~multiple lval f args fman =
     (* must explicitly access thread ID lval because special to pthread_create doesn't if singlethreaded before *)
     Option.iter (fun lval ->
-        access_one_top ~force:true ~deref:true man Write false (AddrOf lval) (* must force because otherwise doesn't if singlethreaded before *)
+        access_assigned_lval ~force:true man lval (* must force because otherwise doesn't if singlethreaded before *)
       ) lval;
     man.local
 
