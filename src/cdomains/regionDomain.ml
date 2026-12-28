@@ -229,8 +229,11 @@ struct
 
   (** Add an element, joining it with every element it overlaps (to a fixpoint). *)
   let rec add e s =
-    let (ov, rest) = partition (Elt.overlap e) s in
-    if is_empty ov then add_raw e rest else add (fold Elt.join ov e) rest
+    if mem e s then s (* it overlaps no other element *)
+    else if not (exists (Elt.overlap e) s) then add_raw e s
+    else
+      let (ov, rest) = partition (Elt.overlap e) s in
+      add (fold Elt.join ov e) rest
 
   (** Least normalized upper bound. *)
   let join s1 s2 = if equal s1 s2 then s1 else fold add s2 s1
@@ -356,20 +359,33 @@ let owners (c: Names.t): varinfo list =
     classes of [find v] that overlap it ({!Names.instance}); [•] and names overlapping no class kept. [#unknown] is
     never looked up: a closure holding it is top whatever else it holds. *)
 let closure (find: varinfo -> Part.t) (s: Names.t): Names.t =
-  let seen = ref [] in
-  let find v = match List.assoc_opt v !seen with
-    | Some p -> p
-    | None -> let p = find v in seen := (v, p) :: !seen; p
+  (* The classes of each owner reached that are not joined yet. The class of an element stays, because what it adds depends
+     on the name. *)
+  let pending = Hashtbl.create 17 in
+  let classes v = match Hashtbl.find_opt pending v.vid with
+    | Some cs -> cs
+    | None -> Part.elements (find v)
   in
-  let step s =
-    Names.fold (fun e acc -> match e with
-        | `Left ((v, _) as n) when not (is_unknown v) ->
-          Part.fold (fun c acc -> if Names.exists (Elt.overlap e) c then Names.join (Names.instance n c) acc else acc) (find v) acc
-        | _ -> acc
-      ) s s
+  (* The classes joined already. A set only grows, so joining one of them again changes nothing. *)
+  let joined = ref [] in
+  let join c acc =
+    if List.exists (fun c' -> c == c' || Names.equal c c') !joined then acc
+    else (joined := c :: !joined; Names.join c acc)
   in
-  let rec fix s = let s' = step s in if Names.equal s s' then s else fix s' in
-  fix s
+  let visit e acc = match e with
+    | `Left ((v, _) as n) when not (is_unknown v) ->
+      let (now, later) = List.partition (fun c -> Names.mem e c || Names.exists (Elt.overlap e) c) (classes v) in
+      let (elements, now) = List.partition (fun c -> Option.is_some (Names.one_symbolic c)) now in
+      Hashtbl.replace pending v.vid (elements @ later);
+      List.fold_left (fun acc c -> Names.join (Names.instance n c) acc) (List.fold_left (fun acc c -> join c acc) acc now) elements
+    | _ -> acc
+  in
+  (* [visited]: the names that have been visited; the result of a visit depends only on the name. *)
+  let rec fix visited s =
+    let s' = Names.fold (fun e acc -> if Names.mem e visited then acc else visit e acc) s s in
+    if s' == s || Names.equal s s' then s else fix s s'
+  in
+  fix (Names.empty ()) s
 
 (** The local state: tracked variables to name sets, [ret], [fresh_in]. It is also the context. *)
 module D =
