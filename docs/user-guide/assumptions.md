@@ -69,5 +69,21 @@ _NB! This list is likely incomplete._
 
     See [issue #1702](https://github.com/goblint/analyzer/issues/1702).
 
+5.  A thread that reads the address of a local variable also sees what was written to the variable before its address was stored.
+
+    This holds with sequential consistency, and whenever storing the address happens before reading it,
+    e.g. because of a mutex, thread creation or a release store that an acquire load reads.
+    With `memory_order_relaxed` of C11, or with `volatile` accesses as in the Linux kernel, compilers and hardware may reorder the two writes,
+    and the other thread may read an older or uninitialized value.
+    (With plain accesses, storing and reading the address are a data race, which is undefined behavior.)
+
+    When the address is stored, Goblint takes the variable's current value as the first one that other threads can read.
+    It declares this assumption where a multithreaded program assigns the address of a local to a variable that is not protected by a held mutex.
+    It does not check whether the accesses are synchronized in another way, so the assumption may be declared where it is not needed.
+    The values of globals do not depend on the assumption, because they include all writes.
+    Those of heap memory do not either, except that it is assumed to be initialized (see 3.).
+
+    This affects the `escape` analysis and the privatizations of the `base` and relational analyses.
+
 
 [n1570]: https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf
