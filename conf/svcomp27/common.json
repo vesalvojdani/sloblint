@@ -12,7 +12,9 @@
     },
     "race": {
       "free": false,
-      "call": false
+      "call": false,
+      "direct-arithmetic": true,
+      "different-types": true
     },
     "autotune": {
       "enabled": true
