@@ -146,10 +146,12 @@ struct
     | (Var _ | Deref | Cast _) :: _ -> None
 
   (** The mutex is in the smallest object that contains both, and this object is a struct or a union.
-      The accessed memory determines the object because two objects of the same such type do not overlap. *)
-  let rec in_same_struct (access: Path.t) (mutex: Path.t) =
+      The accessed memory determines the object because two objects of the same such type do not overlap.
+      If [from_start], then the access may cover more than the object at its address, but stays in the structure of which this is a member. *)
+  let rec in_same_struct ~from_start (access: Path.t) (mutex: Path.t) =
     match access, mutex with
-    | step :: access, step' :: mutex when Path.equal_step step step' -> in_same_struct access mutex
+    | step :: access, step' :: mutex when Path.equal_step step step' -> in_same_struct ~from_start access mutex
+    | [], _ when from_start -> None
     | _, Field _ :: _ when Path.stays_inside access -> Option.map (fun o -> `Left o) (to_offs mutex)
     | _, _ -> None
 

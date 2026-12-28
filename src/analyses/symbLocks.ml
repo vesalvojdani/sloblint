@@ -73,6 +73,11 @@ struct
     | Memory {exp = e; _} ->
       let ask = Analyses.ask_of_man man in
       let equal_paths = List.filter_map Path.of_address (D.equal_exps ask e) in
+      (* A library function may access more than the object that its argument points to, for example a whole array. *)
+      let from_start = match man.edge with
+        | MyCFG.Proc (_, _, args) -> List.exists (CilType.Exp.equal e) args
+        | _ -> false
+      in
       (* The only cell from which the accessed memory can be reached.
          The region analysis separates the blocks of different array elements, so such a block determines the index of its cell.
          If there are two cells, then it does not: each thread may hold the mutex with the index of the cell that it uses. *)
@@ -88,6 +93,7 @@ struct
           end
         | _ -> []
       in
+      let element_paths = if from_start then region_paths else equal_paths @ region_paths in
       let is_unique v = v.vglob && not (ask.f (IsMultiple v)) in
       let must_be_equal = Queries.must_be_equal ask in
       (* Other threads may have changed the expression of a shared lock since it was taken. *)
@@ -98,8 +104,8 @@ struct
             match Path.of_address lock with
             | None -> acc
             | Some lock ->
-              List.filter_map (fun e -> Lock.in_same_struct e lock) equal_paths
-              @ List.filter_map (fun e -> Lock.with_same_index ~must_be_equal ~is_unique e lock) (equal_paths @ region_paths)
+              List.filter_map (fun e -> Lock.in_same_struct ~from_start e lock) equal_paths
+              @ List.filter_map (fun e -> Lock.with_same_index ~must_be_equal ~is_unique e lock) element_paths
               |> List.fold_left (fun acc lock -> A.add lock acc) acc
         ) man.local (A.empty ())
 end
