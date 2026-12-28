@@ -315,176 +315,207 @@ let access_type (e: exp): typ option =
   | _ -> None
   | exception Cilfacade.TypeOfError _ -> None
 
-(** Coarsen offset [o] in an object of type [t] to the longest prefix whose sub-object contains every byte an access of type [acc_t] at [o] may touch.
-    A shorter offset is an ancestor in the race trie and is checked against all offsets below it,
-    so the access is then checked against every access it may overlap.
+(** The sub-objects of an object of type [t] that an access of type [acc_t] at offset [o] may touch.
+    An access is checked in the race trie against accesses at the same offset and at its prefixes and extensions,
+    so if it does not stay in the sub-object that its offset names, it has to be recorded for the others that it reaches, too.
 
-    The bytes are computed in bits from the start of the object, from the declared types:
-    an unknown index into an array of known length stands for every element of the array, so a sub-object below it may lie in any element,
-    and the access may start anywhere from where the sub-object starts in the first element to where it starts in the last,
-    and runs for the size of [acc_t] from there.
-    A prefix is kept if the bytes its sub-object may occupy, from its start in the first element to its end in the last, contain these.
-    + An index applied to a sub-object which is not an array is pointer arithmetic out of that sub-object,
-      e.g. through a [char] pointer to a structure or past one of its fields, and a field applied to a sub-object
-      which is not of the field's structure or union is an access through a pointer to another structure;
-      both may reach any byte of the object, so the offset is cut to the whole object.
-    + An index at the start of the offset in an object whose type [t] is not an array is the index of an element of a block of objects of type [t],
-      e.g. a heap block of several structures, or pointer arithmetic out of the object, and it is removed:
-      elements have the same layout, so the offset in element 0 stands for the same offset in any element, as [Index] does for any index.
-      Without the rest of the offset, this is again the whole object.
-    + An array of length zero or without length (a flexible array member, an array of variable length) has elements of one layout,
-      so positions in an element of it are measured as in its element 0, and an access that does not stay in that element is cut at most to the array.
-      Such an array that ends where the whole object ends extends to the end of the memory block, so an access in it stays in it and in every sub-object enclosing it.
-      Such an array that does not end the object overlaps what follows it, so an index into it cuts the offset to the whole object.
-    + The whole object contains every access if its size is not known (a heap block, whose type is [void], or an array without length).
-      If the size or position of a sub-object cannot be computed (an incomplete type),
-      or the access type is not known or has no size (an access through [void *], e.g. by a library function),
-      the offset is cut to the whole object.
-      An access to a bit-field (no pointer can point to one) covers exactly that bit-field. *)
-let coarsen_offset (acc_t: typ option) (t: typ) (o: Offset.Unit.t): Offset.Unit.t =
-  let exception Unknown in
-  let bits_size t = try Cil.bitsSizeOf t with Cil.SizeOfError _ | Errormsg.Error -> raise Unknown in
-  (* Bits a sub-object may occupy: it starts at most at bit [hi], at the latest element of each array of known length it is in
-     and at element 0 of each array without length, and has [size] bits (unbounded if [None]); [at_end] if it may end where the whole object ends.
-     It starts at the earliest at its start in the first element of each array, which is never before the start of a sub-object enclosing it. *)
-  let end_ (hi, size, _) = Option.map (( + ) hi) size in
-  let open_array len = match Cil.lenOfArray len with 0 -> true | _ -> false | exception Cil.LenOfArray -> true in
-  (* [rev_steps] are the offset steps so far in reverse order, each with the bits of the sub-object it selects.
-     [bitfield] if the last step selects a bit-field. *)
-  let rec walk rev_steps ((hi, _, at_end) as range) t (o: Offset.Unit.t) =
-    match o with
-    | `NoOffset -> (rev_steps, range, false)
-    | `Field (f, o') ->
-      begin match Cil.unrollType t with
-        | TComp (ci, _) when not (CilType.Compinfo.equal ci f.fcomp) -> raise Unknown (* field of another structure: arithmetic to unknown bytes *)
-        | TComp _ | TVoid _ ->
-          let (start, width) =
-            try Cil.bitsOffset (TComp (f.fcomp, [])) (Field (f, NoOffset)) with Cil.SizeOfError _ | Errormsg.Error -> raise Unknown
-          in
-          let last = not f.fcomp.cstruct || CilType.Fieldinfo.equal f (BatList.last f.fcomp.cfields) in
-          let at_end' = at_end && last in
-          let size =
-            match Cil.unrollType f.ftype with
-            | TArray (_, len, _) when at_end' && open_array len -> None (* extends to the end of the block *)
-            | _ -> Some width
-          in
-          let range' = (hi + start, size, at_end') in
-          let rev_steps = (`Field (f, ()), range') :: rev_steps in
-          begin match o' with
-            | `NoOffset when Option.is_some f.fbitfield -> (rev_steps, range', true)
-            | _ -> walk rev_steps range' f.ftype o'
-          end
-        | _ -> raise Unknown (* field in a scalar or an array: arithmetic to unknown bytes *)
-      end
-    | `Index ((), o') ->
-      begin match Cil.unrollType t with
-        | TArray (et, len, _) ->
-          let es = bits_size et in
-          let range' =
-            if open_array len then (
-              if not at_end then raise Unknown; (* overlaps what follows *)
-              (hi, Some es, true) (* element 0: all elements have its layout *)
-            )
-            else
-              let n = try Cil.lenOfArray len with Cil.LenOfArray -> raise Unknown in
-              (hi + (n - 1) * es, Some es, at_end)
-          in
-          walk ((`Index ((), ()), range') :: rev_steps) range' et o'
-        | _ -> raise Unknown (* arithmetic out of a non-array sub-object *)
-      end
-  in
-  let o =
-    match Cil.unrollType t, o with
-    | TArray _, _ -> o
-    | _, `Index ((), o') -> o' (* element of a block of objects of type t *)
-    | _, _ -> o
-  in
-  let whole_size =
+    The indices in [o] are given by their bounds, [None] if they are not known. What they count is described at [ValueDomain.PointerArith].
+    The bits that the access may touch are computed from the start of each sub-object on the way, from the declared types:
+    + If the access stays in the sub-object that [o] names, this is the result. This includes accesses through a pointer to a smaller type.
+    + If it leaves this sub-object, for example through a pointer to a larger type, by pointer arithmetic, or as a field of another structure,
+      the smallest sub-object around it that contains the access is used, and there all members and elements that overlap with these bits,
+      in a union those of every member.
+    + An index that is not known is taken to be in the bounds of its array.
+      All elements of an array are one memory location, and so are all objects of a block, whose index is left out: [alloc[1].f] is recorded as [alloc.f].
+    + An access of unknown size (through [void *], e.g. by a library function) may touch everything from its start to the end of the object.
+      If [block], other objects of the type may follow, so it may touch every member.
+    + An access to a bit-field (no pointer can point to one) covers exactly that bit-field. *)
+let reached_offsets ~(block: bool) (acc_t: typ option) (t: typ) (o: (Z.t * Z.t) option Offset.t): Offset.Unit.t list =
+  let size_of t = (* in bits *)
     match Cil.unrollType t with
-    | TVoid _ -> None (* heap block *)
-    | TArray (_, len, _) when open_array len -> None
-    | t -> Some (bits_size t)
+    | TArray (_, len, _) when (match Cil.lenOfArray len with 0 -> true | _ -> false | exception Cil.LenOfArray -> true) -> None
+    | TFun _ -> None
+    | t -> try Some (Z.of_int (Cil.bitsSizeOf t)) with Cil.SizeOfError _ | Errormsg.Error -> None
   in
-  let to_offset rev_steps =
-    List.fold_left (fun o (step, _) ->
-        match step with
-        | `Field (f, ()) -> `Field (f, o)
-        | `Index ((), ()) -> `Index ((), o)
-      ) `NoOffset rev_steps
+  let position f = (* of a field in its structure, in bits *)
+    match Cilfacade.fieldBitsOffsetOnly f with
+    | b -> Some (Z.of_int b)
+    | exception (Cil.SizeOfError _ | Errormsg.Error) -> None
   in
-  try
-    let (rev_steps, (hi, _, _), bitfield) = walk [] (0, whole_size, true) t o in
-    if bitfield then
-      to_offset rev_steps
-    else (
-      let acc_size =
-        match acc_t with
-        | Some acc_t when not (Cil.isVoidType acc_t) -> bits_size acc_t
-        | _ -> raise Unknown
-      in
-      let acc_end = hi + acc_size in
-      let contains range =
-        match end_ range with
-        | None -> true
-        | Some e -> acc_end <= e
-      in
-      let rec fit = function
-        | (_, range) :: rev_steps' as rev_steps -> if contains range then rev_steps else fit rev_steps'
-        | [] -> []
-      in
-      to_offset (fit rev_steps)
-    )
-  with Unknown -> `NoOffset
-
-(** Whether offset [o] in an object of type [t] has a constant index outside the bounds of its array.
-    Such an index is pointer arithmetic out of that array, e.g. [((char * ) &s)[offsetof (struct S, b)]], which Base gives as [s.a[4]] if [a] is a [char] array of length 4 that starts [s],
-    and the access may reach any byte of the object.
-    An array of length zero or without length has no upper bound.
-    An index at the start of the offset in an object which is not an array, and any offset that does not fit the types, are left to {!coarsen_offset}. *)
-let index_out_of_bounds (t: typ) (o: offset): bool =
-  let rec out t o =
+  (* The bits from [fst] to before [snd], relative to the start of an object. [None] is unbounded. *)
+  let shift d = Option.map (Z.add d) in
+  let shift_range d (lo, end_) = match d with
+    | Some d -> (shift d lo, shift d end_)
+    | None -> (None, None)
+  in
+  (* The size of an object that ends in an array without length is not bounded, but it matters only where the object ends the block. *)
+  let rec open_end t = match Cil.unrollType t with
+    | TArray _ as t -> size_of t = None
+    | TComp ({cstruct = true; cfields = (_ :: _) as cfields; _}, _) -> open_end (BatList.last cfields).ftype
+    | _ -> false
+  in
+  let fits ~at_end t (lo, end_) =
+    (match lo with Some lo -> Z.geq lo Z.zero | None -> false)
+    && (at_end && open_end t || match end_, size_of t with
+      | Some end_, Some size -> Z.leq end_ size
+      | _, _ -> false)
+  in
+  let index o = `Index ((), o) in
+  let field f o = `Field (f, o) in
+  (* The sub-objects of an object of type [t] that overlap with a range of bits. *)
+  let rec overlapping t ((lo, end_) as range): Offset.Unit.t list =
+    let starts_before x = match lo with Some lo -> Z.lt lo x | None -> true in
+    let ends_after x = match end_ with Some end_ -> Z.gt end_ x | None -> true in
+    let is_whole = (match lo with Some lo -> Z.leq lo Z.zero | None -> true) && (match end_, size_of t with
+        | None, _ -> true
+        | Some end_, Some size -> Z.geq end_ size
+        | Some _, None -> false)
+    in
+    if is_whole then
+      [`NoOffset]
+    else
+      match Cil.unrollType t with
+      | TComp ({cfields; _}, _) ->
+        let member (f: fieldinfo) =
+          match position f with
+          | None -> [field f `NoOffset]
+          | Some start ->
+            let size = match f.fbitfield with
+              | Some bits -> Some (Z.of_int bits)
+              | None -> size_of f.ftype
+            in
+            if ends_after start && (match size with Some size -> starts_before (Z.add start size) | None -> true) then
+              if f.fbitfield <> None then [field f `NoOffset] else List.map (field f) (overlapping f.ftype (shift_range (Some (Z.neg start)) range))
+            else
+              []
+        in
+        begin match List.concat_map member cfields with
+          | [] -> [`NoOffset] (* only padding *)
+          | os -> os
+        end
+      | TArray (et, _, _) ->
+        begin match size_of et, lo, end_ with
+          | Some size, Some lo, Some end_ when Z.gt size Z.zero && Z.equal (Z.fdiv lo size) (Z.fdiv (Z.pred end_) size) ->
+            let start = Z.mul size (Z.fdiv lo size) in
+            List.map index (overlapping et (Some (Z.sub lo start), Some (Z.sub end_ start)))
+          | _, _, _ -> [index `NoOffset]
+        end
+      | _ -> [`NoOffset]
+  in
+  let start = (Some Z.zero, match acc_t with
+    | Some t when not (Cil.isVoidType t) -> size_of t
+    | _ -> None)
+  in
+  let settle ~at_end t range =
+    (range, if fits ~at_end t range then Some (overlapping t range) else None)
+  in
+  (* The bits that the access at offset [o] may touch, from the start of the object of type [t], and the sub-objects that overlap with them, if it stays in the object.
+     [indexed] is whether the object is the target of an index, [at_end] whether it ends where the whole object ends. *)
+  let rec go ~at_end ~indexed t (o: (Z.t * Z.t) option Offset.t) =
     match o with
-    | NoOffset -> false
-    | Field (f, o') -> out f.ftype o'
-    | Index (i, o') ->
-      begin match Cil.unrollType t with
-        | TArray (et, len, _) ->
-          let outside =
-            match Cil.getInteger (Cil.constFold true i) with
-            | Some c ->
-              Z.lt (c) Z.zero
-              || (match Cil.lenOfArray len with
-                  | n -> n > 0 && Z.geq (c) (Z.of_int n)
-                  | exception Cil.LenOfArray -> false)
-            | None -> false
-          in
-          outside || out et o'
+    | `NoOffset -> settle ~at_end t start
+    | `Field (f, o') ->
+      let same_comp = match Cil.unrollType t with
+        | TComp (c, _) -> CilType.Compinfo.equal c f.fcomp
         | _ -> false
+      in
+      let at_end' = at_end && (not f.fcomp.cstruct || CilType.Fieldinfo.equal f (BatList.last f.fcomp.cfields)) in
+      let range, reached = match f.fbitfield with
+        | Some bits when o' = `NoOffset -> ((Some Z.zero, Some (Z.of_int bits)), Some [`NoOffset])
+        | _ -> go ~at_end:at_end' ~indexed:false f.ftype o'
+      in
+      let range = shift_range (position f) range in
+      begin match reached with
+        | Some os when same_comp -> (range, Some (List.map (field f) os))
+        | _ -> settle ~at_end t range
       end
+    | `Index (i, o') ->
+      let times size (lo, end_) (lo', end_') = match size with (* the range [(lo', end_')] in the objects of [size] bits from [lo] to [end_] *)
+        | Some size -> (shift (Z.mul size lo) lo', shift (Z.mul size end_) end_')
+        | None -> (None, None)
+      in
+      match Cil.unrollType t with
+      | TArray (et, len, _) ->
+        let length = match Cil.lenOfArray len with 0 -> None | len -> Some (Z.of_int len) | exception Cil.LenOfArray -> None in
+        let i = match i, length with
+          | Some (lo, hi), _ when Z.equal lo hi -> Some (lo, hi)
+          | Some (lo, hi), Some length when Z.lt lo length && Z.geq hi Z.zero -> Some (Z.max lo Z.zero, Z.min hi (Z.pred length))
+          | _, Some length -> Some (Z.zero, Z.pred length)
+          | _, None -> None
+        in
+        let in_bounds = match i, length with
+          | Some (lo, hi), Some length -> Z.leq Z.zero lo && Z.lt hi length
+          | Some (lo, _), None -> Z.leq Z.zero lo && at_end
+          | None, _ -> at_end
+        in
+        let range', reached = go ~at_end:(at_end && length = None) ~indexed:true et o' in
+        let range = match i with
+          | Some i -> times (size_of et) i range'
+          | None -> ((match range' with (Some lo, _) when Z.geq lo Z.zero -> Some Z.zero | _ -> None), None)
+        in
+        begin match reached with
+          | Some os when in_bounds -> (range, Some (List.map index os))
+          | _ -> settle ~at_end t range
+        end
+      | _ when indexed -> (* a byte index *)
+        let range', _ = match o' with
+          | `NoOffset -> (start, None)
+          | _ -> go ~at_end:false ~indexed:true voidType o'
+        in
+        let eight = Z.of_int 8 in
+        let last = Option.map (fun size -> Z.pred (Z.div size eight)) (size_of t) in
+        let i = match i, last with
+          | Some (lo, hi), _ when Z.equal lo hi -> Some (lo, hi)
+          | Some (lo, hi), Some last when Z.leq lo last && Z.geq hi Z.zero -> Some (Z.max lo Z.zero, Z.min hi last)
+          | _, Some last -> Some (Z.zero, last)
+          | _, None -> None
+        in
+        settle ~at_end t (match i with Some i -> times (Some eight) i range' | None -> (None, None))
+      | _ -> (* an index into an object that is not an array counts objects of its type *)
+        let range', reached = go ~at_end ~indexed:true t o' in
+        match i with
+        | Some (lo, hi) when Z.equal lo Z.zero && Z.equal hi Z.zero -> (range', reached)
+        | _ -> settle ~at_end t (match i with Some i -> times (size_of t) i range' | None -> (None, None))
   in
-  match Cil.unrollType t, o with
-  | TArray _, _ -> out t o
-  | _, Index (_, o') -> out t o'
-  | _, _ -> out t o
+  let t = match Cil.unrollType t, o with
+    | TVoid _, (`Field (f, _) | `Index (_, `Field (f, _))) -> TComp (f.fcomp, []) (* block whose type is not known *)
+    | t, _ -> t
+  in
+  (* The index of an object in a block is left out. *)
+  let is_first, o = match Cil.unrollType t, o with
+    | TArray _, _ -> (true, o)
+    | _, `Index (i, o') ->
+      let zero = Some (Z.zero, Z.zero) in
+      (i = zero, if o' = `NoOffset then `NoOffset else `Index (zero, o'))
+    | _, _ -> (true, o)
+  in
+  let in_field = match o with `Field _ | `Index (_, `Field _) -> true | _ -> false in
+  if not is_first && not in_field && (open_end t || Cil.isVoidType t) then
+    [`NoOffset] (* Behind the first object, there are not other objects of its type. *)
+  else
+    match go ~at_end:true ~indexed:false t o, size_of t with
+    | (_, Some os), _ -> os
+    | ((Some lo, _), None), Some size when not block && Z.leq Z.zero lo && Z.lt lo size -> overlapping t (Some lo, Some size)
+    | _, _ -> [`NoOffset]
 
-(** Add access to known variable with offsets or unknown variable from expression. *)
-let add ~side ~side_empty e voffs =
+(** Add access to known variable with offsets or unknown variable from expression.
+    The indices in the offset are given by their bounds, see {!reached_offsets}.
+    [block] is whether the variable may be a block of several objects of its type. *)
+let add ~side ~side_empty ?(block=true) e voffs =
   begin match voffs with
     | Some (v, o) -> (* known variable *)
-      if M.tracing then M.traceli "access" "add var %a%a" CilType.Varinfo.pretty v CilType.Offset.pretty o;
-      let o = if index_out_of_bounds v.vtype o then `NoOffset else coarsen_offset (access_type e) v.vtype (Offset.Unit.of_cil o) in
-      let memo = (`Var v, o) in
-      add_one ~side memo
+      if M.tracing then M.traceli "access" "add var %a%a" CilType.Varinfo.pretty v Offset.Unit.pretty (Offset.Unit.of_offs o);
+      List.iter (fun o -> add_one ~side (`Var v, o)) (reached_offsets ~block (access_type e) v.vtype o)
     | None -> (* unknown variable *)
       if M.tracing then M.traceli "access" "add type %a" CilType.Exp.pretty e;
       let ty = get_val_type e in (* extract old acc_typ from expression *)
-      let (t, o) = match ty with (* convert acc_typ to type-based Memo (components) *)
-        | `Struct (c, o) -> (TComp (c, []), coarsen_offset (access_type e) (TComp (c, [])) o)
-        | `Type t -> (t, `NoOffset)
-      in
-      match o with
-      | `NoOffset when not !collect_direct_arithmetic && isArithmeticType t -> ()
-      | _ -> add_distribute_outer ~side ~side_empty (Cil.typeSig t) o (* distribute to variables and outer offsets *)
+      match ty with (* convert acc_typ to type-based Memo (components) *)
+      | `Struct (c, o) ->
+        let t = TComp (c, []) in
+        reached_offsets ~block:false (access_type e) t (Offset.Poly.map_indices (fun () -> None) o)
+        |> List.iter (add_distribute_outer ~side ~side_empty (Cil.typeSig t)) (* distribute to variables and outer offsets *)
+      | `Type t when not !collect_direct_arithmetic && isArithmeticType t -> ()
+      | `Type t -> add_distribute_outer ~side ~side_empty (Cil.typeSig t) `NoOffset (* distribute to variables and outer offsets *)
   end;
   if M.tracing then M.traceu "access" "add"
 
