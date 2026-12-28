@@ -41,6 +41,11 @@ struct
   let combine_assign man lval fexp f args fc st2 f_ask =
     Option.fold ~none:man.local ~some:(write man) lval
 
+  let event man e oman =
+    match e with
+    | Events.Longjmped { lval = Some lval } -> write man lval
+    | _ -> man.local
+
   let special man lval f arglist =
     let ask = Analyses.ask_of_man man in
     let st = match (LF.find f).special arglist with
