@@ -23,7 +23,9 @@
   [Info][Imprecise] INVALIDATING ALL GLOBALS! (92-distribute-fields-type-deep.c:44:3-44:17)
   [Error][Imprecise][Unsound] Function definition missing for getS (92-distribute-fields-type-deep.c:36:3-36:20)
   [Error][Imprecise][Unsound] Function definition missing for getU (92-distribute-fields-type-deep.c:44:3-44:17)
+  [Info][Assumption][Race] Accesses through pointers with unknown targets are assumed not to reach memory that is accessed at another type (enable ana.race.different-types to check them) (92-distribute-fields-type-deep.c:36:3-36:20)
   [Error][Imprecise][Unsound] Function definition missing
+  [Info][Assumption][Race] Accesses through pointers with unknown targets are assumed not to reach memory that is accessed at another type (enable ana.race.different-types to check them)
 
   $ goblint --enable warn.deterministic --enable allglobs --enable dbg.full-output 92-distribute-fields-type-deep.c > full-output.txt 2>&1
 

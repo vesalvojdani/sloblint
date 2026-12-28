@@ -14,7 +14,7 @@ let is_ignorable_comp_name = function
   | "__pthread_mutex_s" | "__pthread_rwlock_arch_t" | "__jmp_buf_tag" | "_pthread_cleanup_buffer" | "__pthread_cleanup_frame" | "__cancel_jmp_buf_tag" | "_IO_FILE" -> true
   | cname when String.starts_with ~prefix:"__anon" cname ->
     begin match Cilfacade.split_anoncomp_name cname with
-      | (true, Some ("__once_flag" | "__pthread_unwind_buf_t" | "__cancel_jmp_buf"), _) -> true (* anonstruct *)
+      | (true, Some ("__once_flag" | "__pthread_unwind_buf_t" | "__cancel_jmp_buf" | "atomic_t" (* kernel *)), _) -> true (* anonstruct *)
       | (false, Some ("pthread_mutexattr_t" | "pthread_condattr_t" | "pthread_barrierattr_t"), _) -> true (* anonunion *)
       | _ -> false
     end
@@ -110,6 +110,24 @@ let is_ignorable_memo = function
   | (`Type ts, o) -> is_ignorable_typsig_offset ts o
   | (`Var v, o) -> is_ignorable_mval (v, o)
 
+(** Type signature for memory locations by type.
+    An object may also be accessed through a qualified version of its type, at the type of the other signedness, and an enum at its integer type (C11 6.5p7),
+    so these are one type. The attributes that make a type ignorable are kept. *)
+let type_sig (t: typ): typsig =
+  let rec go t =
+    match unrollType t with
+    | TInt (ik, a) -> TInt (signedVersionOf ik, a)
+    | TEnum (ei, a) -> TInt (signedVersionOf ei.ekind, a)
+    | TArray (et, len, a) -> TArray (go et, len, a)
+    | t -> t
+  in
+  typeSigWithAttrs (List.filter (fun a -> is_ignorable_attrs [a] || hasAttribute "mutex" [a])) (go t)
+
+(** Whether an lvalue of this type may access any object. *)
+let is_byte_typsig = function
+  | TSBase (TVoid _ | TInt ((IChar | ISChar | IUChar), _)) -> true
+  | _ -> false
+
 module TSH = Hashtbl.Make (CilType.Typsig)
 
 let typeVar  = TSH.create 101
@@ -120,16 +138,16 @@ let init (f:file) =
   collect_direct_arithmetic := get_bool "ana.race.direct-arithmetic";
   let visited_vars = Hashtbl.create 100 in
   let add tsh t v =
-    let rec add' ts =
-      TSH.add tsh ts v;
+    let rec add' ts o =
+      TSH.add tsh ts (v, o);
       (* Account for aliasing to any level of array.
          See 06-symbeq/50-type_array_via_ptr_rc.c. *)
       match ts with
-      | TSArray (ts', _, _) -> add' ts'
+      | TSArray (ts', _, _) -> add' ts' (`Index ((), o))
       | _ -> ()
     in
     if not (is_ignorable_type t) then
-      add' (typeSig t)
+      add' (type_sig t) `NoOffset
   in
   let visit_field fi =
     (* TODO: is_ignorable_type? *)
@@ -147,6 +165,8 @@ let init (f:file) =
         (* ignore (printf "init adding %s : %a" v.vname d_typsig ((typeSig v.vtype))); *)
         Hashtbl.replace visited_vars v.vid true
       end
+    | GFun (f, _) -> (* only locals that a pointer may reach *)
+      List.iter (fun v -> if v.vaddrof then add typeVar v.vtype v) (f.sformals @ f.slocals)
     | _ -> ()
   in
   List.iter visit_glob f.globals
@@ -205,7 +225,7 @@ struct
   let of_ty (ty: acc_typ): t =
     match ty with
     | `Struct (c, o) -> (`Type (TSComp (c.cstruct, c.cname, [])), o)
-    | `Type t -> (`Type (Cil.typeSig t), `NoOffset)
+    | `Type t -> (`Type (type_sig t), `NoOffset)
 
   let to_mval: t -> Mval.Unit.t option = function
     | (`Var v, o) -> Some (v, o)
@@ -228,12 +248,23 @@ let rec get_type (fb: typ Lazy.t) : exp -> acc_typ = function
       | NoOffset | Index _ ->
         begin match h with
           | Var v -> f (v.vtype)
-          | Mem e -> f (Lazy.force fb) (* TODO: type of Mem doesn't have to be the fallback type if offsets present? *)
+          | Mem e ->
+            begin match get_type fb e with
+              | `Struct (c, o') -> `Struct (c, Offset.Unit.add_offset o' (Offset.Unit.of_cil o)) (* field below casts, e.g. [*(volatile int * )&p->f] *)
+              | `Type _ -> f (Lazy.force fb) (* TODO: type of Mem doesn't have to be the fallback type if offsets present? *)
+            end
         end
     end
   | SizeOf _ | SizeOfE _ | SizeOfStr _ | AlignOf _ | AlignOfE _ | AddrOfLabel _  ->
     `Type (uintType) (* TODO: Correct types from typeOf? *)
   | UnOp (_,_,t) -> `Type t
+  | BinOp ((PlusPI | IndexPI | MinusPI),e,_,t) -> (* arithmetic on an array field is taken to stay in it, other arithmetic may leave the field *)
+    let e' = Cil.stripCasts e in
+    begin match e', get_type fb e' with
+      | StartOf _, `Struct (c, o) -> `Struct (c, Offset.Unit.add_offset o (`Index ((), `NoOffset)))
+      | BinOp _, (`Struct _ as s) -> s
+      | _, _ -> `Type t
+    end
   | BinOp (_,_,_,t) -> `Type t
   | CastE (_,t,e) ->
     begin match get_type fb e with
@@ -290,16 +321,16 @@ let rec add_distribute_outer ~side ~side_empty (ts: typsig) (o: Offset.Unit.t) =
 
   (* distribute to variables of the type *)
   let vars = TSH.find_all typeVar ts in
-  List.iter (fun v ->
-      (* same offset, but on variable *)
-      add_one ~side:side_empty (`Var v, o) (* Switch to side_empty. *)
+  List.iter (fun (v, o') ->
+      (* same offset, but on variable or its elements *)
+      add_one ~side:side_empty (`Var v, Offset.Unit.add_offset o' o) (* Switch to side_empty. *)
     ) vars;
 
   (* recursively distribute to fields containing the type *)
   let fields = TSH.find_all typeIncl ts in
-  List.iter (fun f ->
+  List.iter (fun (f, o') ->
       (* prepend field and distribute to outer struct *)
-      add_distribute_outer ~side:side_empty ~side_empty (TSComp (f.fcomp.cstruct, f.fcomp.cname, [])) (`Field (f, o)) (* Switch to side_empty. *)
+      add_distribute_outer ~side:side_empty ~side_empty (TSComp (f.fcomp.cstruct, f.fcomp.cname, [])) (`Field (f, Offset.Unit.add_offset o' o)) (* Switch to side_empty. *)
     ) fields;
 
   if M.tracing then M.traceu "access" "add_distribute_outer"
@@ -443,9 +474,10 @@ let add ~side ~side_empty ?(block=true) e voffs =
       | `Struct (c, o) ->
         let t = TComp (c, []) in
         reached_offsets ~block:false (access_type e) t (Offset.Poly.map_indices (fun () -> PreValueDomain.IndexDomain.top ()) o)
-        |> List.iter (add_distribute_outer ~side ~side_empty (Cil.typeSig t)) (* distribute to variables and outer offsets *)
-      | `Type t when not !collect_direct_arithmetic && isArithmeticType t -> ()
-      | `Type t -> add_distribute_outer ~side ~side_empty (Cil.typeSig t) `NoOffset (* distribute to variables and outer offsets *)
+        |> List.iter (add_distribute_outer ~side ~side_empty (type_sig t)) (* distribute to variables and outer offsets *)
+      | `Type t when not !collect_direct_arithmetic && isArithmeticType t ->
+        Assumptions.add ~tags:[Category Race] "Accesses of arithmetic types through pointers with unknown targets are ignored in race detection (enable ana.race.direct-arithmetic to check them)"
+      | `Type t -> add_distribute_outer ~side ~side_empty (type_sig t) `NoOffset (* distribute to variables and outer offsets *)
   end;
   if M.tracing then M.traceu "access" "add"
 

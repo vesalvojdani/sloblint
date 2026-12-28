@@ -1174,7 +1174,13 @@
             },
             "direct-arithmetic": {
               "title": "ana.race.direct-arithmetic",
-              "description": "Collect and distribute direct (i.e. not in a field) accesses to arithmetic types.",
+              "description": "Collect and distribute direct (i.e. not in a field) accesses to arithmetic types. If disabled, such accesses through pointers with unknown targets are ignored, and each is reported as an assumption.",
+              "type": "boolean",
+              "default": false
+            },
+            "different-types": {
+              "title": "ana.race.different-types",
+              "description": "Check accesses through pointers with unknown targets at different types against each other, because allocated memory has no declared type, and those at character types and void against all variables whose address is taken. If disabled, such accesses are assumed not to reach the same memory, and the assumption is reported where it is used.",
               "type": "boolean",
               "default": false
             },

@@ -161,9 +161,9 @@ static void* POOL_thread(void* opaque) {
         }
         /* Pop a job off the queue */
         {   POOL_job const job = ctx->queue[ctx->queueHead]; // TODO NORACE
-            ctx->queueHead = (ctx->queueHead + 1) % ctx->queueSize; //NORACE
-            ctx->numThreadsBusy++; //NORACE
-            ctx->queueEmpty = (ctx->queueHead == ctx->queueTail); //NORACE
+            ctx->queueHead = (ctx->queueHead + 1) % ctx->queueSize; // TODO NORACE (type-based access through unknown pointer is checked against every allocated block)
+            ctx->numThreadsBusy++; // TODO NORACE (type-based access through unknown pointer is checked against every allocated block)
+            ctx->queueEmpty = (ctx->queueHead == ctx->queueTail); // TODO NORACE (type-based access through unknown pointer is checked against every allocated block)
             /* Unlock the mutex, signal a pusher, and run the job */
             ZSTD_pthread_cond_signal(&ctx->queuePushCond);
             ZSTD_pthread_mutex_unlock(&ctx->queueMutex);
@@ -172,7 +172,7 @@ static void* POOL_thread(void* opaque) {
 
             /* If the intended queue size was 0, signal after finishing job */
             ZSTD_pthread_mutex_lock(&ctx->queueMutex);
-            ctx->numThreadsBusy--; //NORACE
+            ctx->numThreadsBusy--; // TODO NORACE (type-based access through unknown pointer is checked against every allocated block)
             ZSTD_pthread_cond_signal(&ctx->queuePushCond);
             ZSTD_pthread_mutex_unlock(&ctx->queueMutex);
         }
@@ -237,7 +237,7 @@ POOL_ctx* POOL_create_advanced(size_t numThreads, size_t queueSize,
 static void POOL_join(POOL_ctx* ctx) {
     /* Shut down the queue */
     ZSTD_pthread_mutex_lock(&ctx->queueMutex);
-    ctx->shutdown = 1; //NORACE
+    ctx->shutdown = 1; // TODO NORACE (type-based access through unknown pointer is checked against every allocated block)
     ZSTD_pthread_mutex_unlock(&ctx->queueMutex);
     /* Wake up sleeping threads */
     ZSTD_pthread_cond_broadcast(&ctx->queuePushCond);

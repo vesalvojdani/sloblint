@@ -19,7 +19,10 @@ open Analyses
     + access to [u.f] can race with access to a member [u.g] of the same union, or to an adjacent bit-field, if their bits overlap;
     + access to [s.f] can race with type-based access like [(struct S).f];
     + access to [(struct S).f] can race with type-based access to a suffix like [(int)].
-    + access to [(struct T).s.f] can race with type-based access like [(struct S)], which is a combination of the above.
+    + access to [(struct T).s.f] can race with type-based access like [(struct S)], which is a combination of the above;
+    + access to an allocated block can race with every type-based access, because the block has no declared type;
+    + with [ana.race.different-types], type-based accesses with different roots can race, because both may be to one block,
+      and access to a variable whose address is taken can race with type-based access like [(char)]. Otherwise these are assumed not to race.
 
     These are accounted for lazily (unlike in the past).
 
@@ -136,16 +139,18 @@ struct
 
   let name () = "race"
 
-  (* Two global invariants:
+  (* Three global invariants:
      1. memoroot -> (offset --trie--> accesses)  --  used for warnings
-     2. varinfo -> set of memo  --  used for IterSysVars Global *)
+     2. varinfo -> set of memo  --  used for IterSysVars Global
+     3. () -> set of type-based memo with accesses  --  used for memory that they may reach at any type *)
 
   module V =
   struct
-    include Printable.Either (Access.MemoRoot) (CilType.Varinfo)
+    include Printable.Either3 (Access.MemoRoot) (CilType.Varinfo) (Printable.UnitConf (struct let name = "type memos" end))
     let name () = "race"
     let access x = `Left x
-    let vars x = `Right x
+    let vars x = `Middle x
+    let type_memos = `Right ()
     let is_write_only _ = true
   end
 
@@ -229,8 +234,12 @@ struct
       ()
 
   let side_access man acc ((memoroot, offset) as memo) =
-    if !AnalysisState.should_warn then
+    if !AnalysisState.should_warn then (
       man.sideg (V.access memoroot) (G.create_access (OffsetTrie.singleton offset (`Lifted (Access.AS.singleton acc))));
+      match memoroot with
+      | `Type _ -> man.sideg V.type_memos (G.create_vars (MemoSet.singleton memo))
+      | `Var _ -> ()
+    );
     side_vars man memo
 
   (** Side-effect empty access set for prefix-type_suffix race checking. *)
@@ -244,9 +253,9 @@ struct
     (* No need to make ana.race.direct-arithmetic return None here,
        because (int) is empty anyway since Access.add_distribute_outer isn't called. *)
     match root, offset with
-    | `Var v, _ -> Some (`Type (Cil.typeSig v.vtype), offset) (* global.foo.bar -> (struct S).foo.bar *) (* TODO: Alloc variables void type *)
+    | `Var v, _ -> Some (`Type (Access.type_sig v.vtype), offset) (* global.foo.bar -> (struct S).foo.bar *)
     | _, `NoOffset -> None (* primitive type *)
-    | _, `Field (f, offset') -> Some (`Type (Cil.typeSig f.ftype), offset') (* (struct S).foo.bar -> (struct T).bar *)
+    | _, `Field (f, offset') -> Some (`Type (Access.type_sig f.ftype), offset') (* (struct S).foo.bar -> (struct T).bar *)
     | `Type (TSArray (ts, _, _)), `Index ((), offset') -> Some (`Type ts, offset') (* (int[])[*] -> int *)
     | _, `Index ((), offset') -> None (* TODO: why indexing on non-array? *)
 
@@ -266,6 +275,14 @@ struct
     | Some type_suffix_memo -> find_type_suffix' man type_suffix_memo
     | None -> Access.AS.empty ()
 
+  (** Type-based accesses whose root types satisfy [p]. These are the accesses through pointers with unknown targets. *)
+  let unknown_accesses man p: Access.AS.t =
+    MemoSet.fold (fun (root, offset) acc ->
+        match root, OffsetTrie.find offset (G.access (man.global (V.access root))) with
+        | `Type ts, `Lifted accs when p ts -> Access.AS.union accs acc
+        | _, _ -> acc
+      ) (G.vars (man.global V.type_memos)) (Access.AS.empty ())
+
   let query man (type a) (q: a Queries.t): a Queries.result =
     match q with
     | WarnGlobal g ->
@@ -274,13 +291,28 @@ struct
         | `Left g' -> (* accesses *)
           (* Logs.debug "WarnGlobal %a" Access.MemoRoot.pretty g'; *)
           let trie = G.access (man.global g) in
+          let is_block = match g' with
+            | `Var v -> man.ask (IsAllocVar v)
+            | `Type _ -> false
+          in
+          (* Accesses through pointers with unknown targets that may reach this memory, although the declared types do not relate their memory locations. *)
+          let others = match g' with
+            | `Var _ when is_block -> unknown_accesses man (fun _ -> true) (* no declared type *)
+            | `Var v when (v.vaddrof || v.vstorage = Extern) && not (Cil.isFunctionType v.vtype) -> unknown_accesses man Access.is_byte_typsig
+            | `Var _ -> Access.AS.empty ()
+            | `Type ts -> unknown_accesses man (fun ts' -> CilType.Typsig.compare ts ts' < 0) (* both may reach one block; checked from one side *)
+          in
+          let checked_others, assumed_others =
+            if is_block || GobConfig.get_bool "ana.race.different-types" then (others, Access.AS.empty ()) else (Access.AS.empty (), others)
+          in
           let accesses = function
             | `Lifted accs -> accs
             | `Bot -> Access.AS.empty ()
           in
           (* All nodes of the trie, with a node before its children. *)
           let rec nodes offset (accs, children) =
-            (offset, accesses accs, find_type_suffix man (g', offset)) :: List.concat_map (fun (child_key, child_trie) ->
+            let type_suffix = if is_block then Access.AS.empty () (* all in others *) else find_type_suffix man (g', offset) in
+            (offset, accesses accs, type_suffix) :: List.concat_map (fun (child_key, child_trie) ->
                 nodes (Offset.Unit.add_offset offset (OneOffset.to_offset child_key)) child_trie
               ) (OffsetTrie.ChildMap.bindings children)
           in
@@ -288,7 +320,11 @@ struct
           let check before ((offset, accs, type_suffix) as node) =
             let overlapping = List.filter (fun (offset', _, _) -> Access.may_overlap offset' offset) before in
             let prefix = List.fold_left (fun acc (_, accs', _) -> Access.AS.union acc accs') (Access.AS.empty ()) overlapping in
-            let type_suffix_prefix = List.fold_left (fun acc (_, _, type_suffix') -> Access.AS.union acc type_suffix') (Access.AS.empty ()) overlapping in
+            let type_suffix_prefix = List.fold_left (fun acc (_, _, type_suffix') -> Access.AS.union acc type_suffix') checked_others overlapping in
+            Access.AS.iter (fun acc ->
+                if Access.AS.exists (Access.may_race acc) assumed_others then
+                  Assumptions.add ~loc:(Node acc.node) ~tags:[Category Race] "Accesses through pointers with unknown targets are assumed not to reach memory that is accessed at another type (enable ana.race.different-types to check them)"
+              ) accs;
             if not (Access.AS.is_empty accs) || (not (Access.AS.is_empty prefix) && not (Access.AS.is_empty type_suffix)) then (
               let memo = (g', offset) in
               let mem_loc_str = GobPretty.sprint Access.Memo.pretty memo in
@@ -297,7 +333,8 @@ struct
             node :: before
           in
           ignore (List.fold_left check [] (nodes `NoOffset trie))
-        | `Right _ -> (* vars *)
+        | `Middle _ (* vars *)
+        | `Right _ -> (* type memos *)
           ()
       end
     | IterSysVars (Global g, vf) ->
