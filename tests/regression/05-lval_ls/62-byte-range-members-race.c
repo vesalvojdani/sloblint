@@ -45,7 +45,7 @@ int main(void) {
   block[2].b = 2; // RACE!
   block[2].c = 2; // NORACE
   in_union.n = 2; // NORACE
-  in_union.u.s.x = 2; // NORACE
+  in_union.u.s.x = 2; // TODO NORACE (the write by bytes is recorded for i[?], too, which stands for all elements)
   in_union.u.s.y = 2; // RACE!
   tail.d = 2; // RACE (the size is not taken into account)
   tail.b = 2; // RACE!

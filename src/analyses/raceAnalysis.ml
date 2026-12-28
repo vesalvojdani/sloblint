@@ -16,6 +16,7 @@ open Analyses
     Race checking is performed per-memo,
     except must additionally account for accesses to other memos (see diagram below):
     + access to [s.f] can race with access to a prefix like [s], which writes an entire struct at once;
+    + access to [u.f] can race with access to a member [u.g] of the same union, or to an adjacent bit-field, if their bits overlap;
     + access to [s.f] can race with type-based access like [(struct S).f];
     + access to [(struct S).f] can race with type-based access to a suffix like [(int)].
     + access to [(struct T).s.f] can race with type-based access like [(struct S)], which is a combination of the above.
@@ -23,12 +24,14 @@ open Analyses
     These are accounted for lazily (unlike in the past).
 
     Prefixes (a.k.a. inner distribution) are handled using a trie data structure enriched with lattice properties.
-    Race checking starts at the root and passes accesses to ancestor nodes down to children.
+    Race checking visits a node before its children, and checks it against the nodes before it that overlap with it ({!Access.may_overlap}).
+    These are its ancestors, members of a union that share bits with it, and bit-fields in the same memory location.
+    The descriptions below call all of these prefixes.
 
     Type suffixes (a.k.a. outer distribution) are handled by computing successive immediate type suffixes transitively
     and accessing corresponding offsets from corresponding root tries in the global invariant.
 
-    Type suffix prefixes (for the combination of the two) are handled by passing type suffix accesses down when traversing the prefix trie.
+    Type suffix prefixes (for the combination of the two) are the type suffixes of these nodes.
 
     Race checking happens at each trie node with the above three access sets at hand using {!Access.group_may_race}.
     All necessary combinations between the four classes are handled, but unnecessary repeated work is carefully avoided.
@@ -271,28 +274,29 @@ struct
         | `Left g' -> (* accesses *)
           (* Logs.debug "WarnGlobal %a" Access.MemoRoot.pretty g'; *)
           let trie = G.access (man.global g) in
-          (** Distribute access to contained fields. *)
-          let rec distribute_inner offset (accs, children) ~prefix ~type_suffix_prefix =
-            let accs =
-              match accs with
-              | `Lifted accs -> accs
-              | `Bot -> Access.AS.empty ()
-            in
-            let type_suffix = find_type_suffix man (g', offset) in
+          let accesses = function
+            | `Lifted accs -> accs
+            | `Bot -> Access.AS.empty ()
+          in
+          (* All nodes of the trie, with a node before its children. *)
+          let rec nodes offset (accs, children) =
+            (offset, accesses accs, find_type_suffix man (g', offset)) :: List.concat_map (fun (child_key, child_trie) ->
+                nodes (Offset.Unit.add_offset offset (OneOffset.to_offset child_key)) child_trie
+              ) (OffsetTrie.ChildMap.bindings children)
+          in
+          (* Check a node against itself and the overlapping ones before it, which include its ancestors. *)
+          let check before ((offset, accs, type_suffix) as node) =
+            let overlapping = List.filter (fun (offset', _, _) -> Access.may_overlap offset' offset) before in
+            let prefix = List.fold_left (fun acc (_, accs', _) -> Access.AS.union acc accs') (Access.AS.empty ()) overlapping in
+            let type_suffix_prefix = List.fold_left (fun acc (_, _, type_suffix') -> Access.AS.union acc type_suffix') (Access.AS.empty ()) overlapping in
             if not (Access.AS.is_empty accs) || (not (Access.AS.is_empty prefix) && not (Access.AS.is_empty type_suffix)) then (
               let memo = (g', offset) in
               let mem_loc_str = GobPretty.sprint Access.Memo.pretty memo in
               Timing.wrap ~args:[("memory location", `String mem_loc_str)] "race" (Access.warn_global ~safe ~vulnerable ~unsafe {node=accs; prefix; type_suffix; type_suffix_prefix}) memo
             );
-
-            (* Recurse to children. *)
-            let prefix' = Access.AS.union prefix accs in
-            let type_suffix_prefix' = Access.AS.union type_suffix_prefix type_suffix in
-            OffsetTrie.ChildMap.iter (fun child_key child_trie ->
-                distribute_inner (Offset.Unit.add_offset offset (OneOffset.to_offset child_key)) child_trie ~prefix:prefix' ~type_suffix_prefix:type_suffix_prefix'
-              ) children;
+            node :: before
           in
-          distribute_inner `NoOffset trie ~prefix:(Access.AS.empty ()) ~type_suffix_prefix:(Access.AS.empty ())
+          ignore (List.fold_left check [] (nodes `NoOffset trie))
         | `Right _ -> (* vars *)
           ()
       end

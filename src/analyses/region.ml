@@ -50,32 +50,100 @@ struct
         ls
     | _ -> Queries.Result.top q
 
-  module Lvals = SetDomain.Make (Mval.Exp)
+  module Lvals = SetDomain.Make (Mval.Unit)
   module A =
   struct
-    include Printable.Option (Lvals) (struct let name = "no region" end)
+    (* Whether the access is through a pointer, and the names of its region. *)
+    module Names =
+    struct
+      include Printable.Prod (BoolDomain.Bool) (Lvals)
+      let pretty () (_, names) = Lvals.pretty () names
+      include Printable.SimplePretty (
+        struct
+          type nonrec t = t
+          let pretty = pretty
+        end
+        )
+    end
+    include Printable.Option (Names) (struct let name = "no region" end)
     let name () = "region"
+
+    (** Whether two names may stand for the same memory.
+        The name of an access through a pointer is where the pointer is stored, with the offset from there. It may also be an offset in the variable itself,
+        to which the pointer points, but not after a pointer: [a.next.f] is not in [a]. *)
+    let may_overlap (through_pointer1, (v1, o1)) (through_pointer2, (v2, o2)) =
+      let rec after_pointer t (o: Offset.Unit.t) = match unrollType t, o with
+        | _, `NoOffset -> false
+        | TPtr _, _ -> true
+        | TArray (t, _, _), `Index ((), o) -> after_pointer t o
+        | _, `Index ((), o) -> after_pointer t o
+        | _, `Field (f, o) -> after_pointer f.ftype o
+      in
+      CilType.Varinfo.equal v1 v2
+      && (Access.may_overlap o1 o2 || Access.in_open_end o1 || Access.in_open_end o2)
+      && (through_pointer1 = through_pointer2 || not (after_pointer v1.vtype o1) && not (after_pointer v2.vtype o2))
+
     let may_race r1 r2 = match r1, r2 with
       | None, _
       | _, None -> false
       (* TODO: Should it happen in the first place that RegMap has empty value? Happens in 09-regions/34-escape_rc *)
-      | Some r1, _ when Lvals.is_empty r1 -> true
-      | _, Some r2 when Lvals.is_empty r2 -> true
-      | Some r1, Some r2 when Lvals.disjoint r1 r2 -> false
-      | _, _ -> true
+      | Some (_, r1), _ when Lvals.is_empty r1 -> true
+      | _, Some (_, r2) when Lvals.is_empty r2 -> true
+      | Some (p1, r1), Some (p2, r2) -> Lvals.exists (fun n1 -> Lvals.exists (fun n2 -> may_overlap (p1, n1) (p2, n2)) r2) r1
     let should_print r = match r with
-      | Some r when Lvals.is_empty r -> false
+      | Some (_, r) when Lvals.is_empty r -> false
       | _ -> true
   end
+  (** Whether address [e] names the accessed bytes. This is not so if an access of unknown size starts there, as in [memset(&p->f, 0, n)],
+      or if a pointer is moved in bytes, as in [((struct s * )(c + 8))->f]. *)
+  let has_exact_offset e =
+    let rec is_start = function
+      | CastE (_, _, e) ->
+        begin match stripCasts e with
+          | BinOp _ -> false
+          | e -> is_start e
+        end
+      | BinOp (_, e, _, _) ->
+        begin match stripCasts e with
+          | AddrOf _ -> false
+          | _ -> is_start e
+        end
+      | _ -> true
+    in
+    match e with
+    | AddrOf (Mem e, _) -> is_start e
+    | AddrOf (Var _, _) -> true
+    | _ -> false
+
   let access man (a: Queries.access) =
     match a with
     | Point ->
-      Some (Lvals.empty ())
+      Some (false, Lvals.empty ())
     | Memory {exp = e; _} ->
       (* TODO: remove regions that cannot be reached from the var*)
       (* forget specific indices *)
       (* TODO: If indices are topped, could they not be collected in the first place? *)
-      Option.map (Lvals.of_list % List.map (Tuple2.map2 Offset.Exp.top_indices)) (get_region man e)
+      let through_pointer = match Reg.eval_exp e with
+        | Some (through_pointer, _, _) -> through_pointer
+        | None -> true
+      in
+      (* A pointer to a member may have been cast to a larger type. *)
+      let size t = Option.bind t PreValueDomain.PointerArith.size_of in
+      let width = size (Access.access_type e) in
+      let rec last_type t = function
+        | `NoOffset -> t
+        | `Field (f, o) -> last_type (Some f.ftype) o
+        | `Index ((), o) -> last_type (Option.bind t PreValueDomain.PointerArith.elem_typ) o
+      in
+      let name (v, o) =
+        let o = Offset.Unit.of_offs o in
+        match width, size (last_type (Some v.vtype) o) with
+        | _, _ when not (has_exact_offset e) -> (v, `NoOffset)
+        | Some width, Some size when Z.gt width size -> (v, `NoOffset)
+        | _, _ -> (v, o)
+      in
+      get_region man e
+      |> Option.map (fun names -> (through_pointer, Lvals.of_list (List.map name names)))
 
   (* transfer functions *)
   let assign man (lval:lval) (rval:exp) : D.t =
