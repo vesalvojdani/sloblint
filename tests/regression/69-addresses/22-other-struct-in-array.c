@@ -42,7 +42,7 @@ int main() {
   __goblint_check(m.arr[2] == 0); // UNKNOWN!
   __goblint_check(m.z == 7); // UNKNOWN!
   *(struct pair *)&o.q.b = v;
-  __goblint_check(o.q.a == 0); // TODO
+  __goblint_check(o.q.a == 0);
   __goblint_check(o.q.b == 0); // UNKNOWN!
   __goblint_check(o.r == 0); // UNKNOWN!
 
