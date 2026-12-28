@@ -132,12 +132,25 @@ struct
       emit_escape_event man escaped;
     escaped
 
+  (** Declare the assumption that threads which read the address of an [escaped] local from [targets] also see what has been written to the local before.
+      The privatizations only publish the value that the local has when its address is stored.
+      This is right if storing and reading the address are synchronized by a common mutex, or with sequential consistency. *)
+  let assume_published ask targets escaped =
+    let read_unsynchronized v =
+      (v.vglob || has_escaped ask v) && ask.f (Queries.MayBePublic {global = v; kind = ReadWrite; protection = Strong})
+    in
+    if ThreadFlag.has_ever_been_multi ask && not (D.is_empty escaped) && D.exists read_unsynchronized targets then
+      D.iter (fun v ->
+          Assumptions.add "Threads that read the address of %a without synchronization are assumed to see earlier writes to it" CilType.Varinfo.pretty v
+        ) escaped
+
   (* transfer functions *)
   let assign man (lval:lval) (rval:exp) : D.t =
     let ask = Analyses.ask_of_man man in
     let vs = mpt ask (AddrOf lval) in
     if D.exists (fun v -> v.vglob || has_escaped ask v) vs then (
       let escaped = escape_rval man ask rval in
+      assume_published ask vs escaped;
       D.join man.local escaped
     ) else begin
       man.local
@@ -149,6 +162,7 @@ struct
     | Some lval when D.exists (fun v -> v.vglob || has_escaped ask v) (mpt ask (AddrOf lval)) ->
       let rval = Lval (ReturnUtil.return_lval ()) in
       let escaped = escape_rval man f_ask rval in (* Using f_ask because the return value is only accessible in the context of that function at this point *)
+      assume_published ask (mpt ask (AddrOf lval)) escaped;
       D.join man.local escaped
     | _ -> man.local
 

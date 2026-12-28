@@ -13,3 +13,5 @@
     live: 9
     dead: 0
     total lines: 9
+  [Info][Assumption] Elements of local arrays are assumed to be written before they are read (02-threadid_history_nonunique.c:13:1-21:1)
+  [Info][Assumption] Elements of local arrays are assumed to be written before they are read

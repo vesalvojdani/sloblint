@@ -143,9 +143,26 @@ struct
   let startstate v = D.bot ()
   let exitstate v = D.top ()
 
+  (** Declare that locals of an inner block, which CIL moves to the function, are only accessed through pointers before their block ends.
+      An access that names the variable is within the block. *)
+  let declare_block_scope exp ad =
+    let rec named_var e = match Cil.stripCasts e with
+      | AddrOf (Var v, _) | StartOf (Var v, _) -> Some v
+      | AddrOf (Mem e, _) | StartOf (Mem e, _)
+      | BinOp ((PlusPI | IndexPI | MinusPI), e, _, _) -> named_var e
+      | _ -> None
+    in
+    let named_var = named_var exp in
+    Queries.AD.iter (function
+        | Addr (v, _) when not v.vglob && hasAttribute "goblint_cil_nested" v.vattr && not (GobOption.exists (CilType.Varinfo.equal v) named_var) ->
+          Assumptions.add "Access through a pointer to block-scoped local %a is assumed to be within the lifetime of its block" CilType.Varinfo.pretty v
+        | _ -> ()
+      ) ad
+
   let event man e oman =
     match e with
     | Events.Access {exp; ad; kind; atomic; reach} ->
+      declare_block_scope exp ad;
       (* must use original (pre-assign, etc) man queries *)
       let is_free = kind = Free in
       let freed_heap_vars = snd oman.local in

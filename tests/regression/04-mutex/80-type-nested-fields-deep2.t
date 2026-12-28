@@ -21,7 +21,10 @@
   [Info][Imprecise] INVALIDATING ALL GLOBALS! (80-type-nested-fields-deep2.c:43:3-43:24)
   [Error][Imprecise][Unsound] Function definition missing for getT (80-type-nested-fields-deep2.c:36:3-36:22)
   [Error][Imprecise][Unsound] Function definition missing for getU (80-type-nested-fields-deep2.c:43:3-43:24)
+  [Info][Assumption] Write through an unknown pointer is assumed to change no variable or heap memory of the program (80-type-nested-fields-deep2.c:36:3-36:22)
+  [Info][Assumption] Write through an unknown pointer is assumed to change no variable or heap memory of the program (80-type-nested-fields-deep2.c:43:3-43:24)
   [Error][Imprecise][Unsound] Function definition missing
+  [Info][Assumption] Write through an unknown pointer is assumed to change no variable or heap memory of the program
 
   $ goblint --enable warn.deterministic --enable allglobs --enable dbg.full-output 80-type-nested-fields-deep2.c > full-output.txt 2>&1
 

@@ -1852,7 +1852,12 @@ struct
     set_mval ~man ?invariant ?blob_destructive ?lval_raw ?rval_raw ?t_override st (x, `NoOffset) lval_type value
 
   let set_addr ~(man: _ man) ?invariant ?blob_destructive ?lval_raw ?rval_raw ?t_override (st: store) (x: Addr.t) (lval_type: Cil.typ) (value: value): store =
-    Option.map_default (fun x -> set_mval ~man ?invariant ?blob_destructive ?lval_raw ?rval_raw ?t_override st x lval_type value) st (Addr.to_mval x)
+    match x with
+    | UnknownPtr when invariant <> Some true -> (* refinement by a condition is not a write *)
+      Assumptions.add "Write through an unknown pointer is assumed to change no variable or heap memory of the program";
+      st
+    | _ ->
+      Option.map_default (fun x -> set_mval ~man ?invariant ?blob_destructive ?lval_raw ?rval_raw ?t_override st x lval_type value) st (Addr.to_mval x)
 
   (** [set st addr val] returns a state where [addr] is set to [val]
    * it is always ok to put None for lval_raw and rval_raw, this amounts to not using/maintaining
@@ -2537,6 +2542,7 @@ struct
         (None, AD.null_ptr)
       else
         let var = AD.of_var (alloced_var loc man) in
+        if loc = Heap && not include_null then Assumptions.add "Heap allocation is assumed not to fail";
         (Some var, if include_null then AD.join var AD.null_ptr else var)
     in
     (* Evaluate each functions arguments. `eval_rv` is only called for its side effects, we ignore the result. *)

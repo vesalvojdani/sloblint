@@ -1,4 +1,5 @@
   $ goblint --enable ana.sv-comp.functions 31-unknown-return.c
+  [Info][Assumption] Elements of local arrays are assumed to be written before they are read (31-unknown-return.c:8:1-36:1)
   [Success][Assert] Assertion "x == 42UL" will succeed (31-unknown-return.c:13:3-13:27)
   [Warning][Assert] Assertion "x == 42UL" is unknown. (31-unknown-return.c:16:3-16:27)
   [Warning][Assert] Assertion "a == 1UL" is unknown. (31-unknown-return.c:24:3-24:26)
@@ -10,3 +11,4 @@
     live: 17
     dead: 0
     total lines: 17
+  [Info][Assumption] Elements of local arrays are assumed to be written before they are read

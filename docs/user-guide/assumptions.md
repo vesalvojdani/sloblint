@@ -69,5 +69,18 @@ _NB! This list is likely incomplete._
 
     See [issue #1702](https://github.com/goblint/analyzer/issues/1702).
 
+## Declared assumptions
+
+Where an analysis relies on one of the following assumptions, Goblint prints it as an `[Info][Assumption]` message.
+The result is only sound if the assumption holds there.
+
+| Message | Printed at | When it does not hold | Affects |
+| --- | --- | --- | --- |
+| Write through an unknown pointer is assumed to change no variable or heap memory of the program | assignments and library calls which write through a pointer that may be unknown | the pointer points to a variable, but Goblint has lost track of it, e.g. because it was copied byte by byte | `base` |
+| Elements of local arrays are assumed to be written before they are read | functions with a local array in the `trivial` array domain | some element is read uninitialized, which is undefined behavior; with `ana.base.arrays.domain` set to `partitioned` or `unroll` the elements are unknown instead | `base` |
+| Heap allocation is assumed not to fail | allocations whose result does not include the null pointer, unless `sem.malloc.fail` is enabled | `malloc`, `calloc` or `realloc` returns the null pointer | `base` and all analyses which use its values |
+| Access through a pointer to block-scoped local … is assumed to be within the lifetime of its block | accesses through a pointer to a variable declared in an inner block, which CIL moves to the function | the block has ended ([C11's N1570][n1570] at 6.2.4), which is undefined behavior; `memOutOfBounds` instead warns about each such access | `useAfterFree` |
+| Threads that read the address of … without synchronization are assumed to see earlier writes to it | assignments of the address of a local to a variable which is not protected by a held mutex, in a multithreaded program | the memory model is weaker than sequential consistency and the address is written and read without release and acquire, e.g. with `volatile` accesses as in the Linux kernel | `escape` and the privatizations |
+
 
 [n1570]: https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf
