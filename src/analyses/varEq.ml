@@ -603,10 +603,10 @@ struct
         | Some x -> assign man x e
         | None -> unknown_fn man lval f args
       end
-    | ThreadCreate { arg; _ } ->
+    | ThreadCreate { thread; arg; _ } ->
       begin match D.is_bot man.local with
         | true -> raise Analyses.Deadcode
-        | false -> remove_reachable ~deep:true (Analyses.ask_of_man man) [arg] man.local
+        | false -> remove_reachable ~deep:true (Analyses.ask_of_man man) [arg] (remove_exp (Analyses.ask_of_man man) thread man.local)
       end
     | _ -> unknown_fn man lval f args
   (* query stuff *)
