@@ -206,9 +206,17 @@ struct
     | TComp ({cstruct=false; _},_) -> Union (Unions.top ())
     | TArray (ai, length, _) ->
       let typAttr = typeAttrs ai in
-      let can_recover_from_top = ArrayDomain.can_recover_from_top (ArrayDomain.get_domain ~varAttr ~typAttr) in
+      let domain = ArrayDomain.get_domain ~varAttr ~typAttr in
+      let can_recover_from_top = ArrayDomain.can_recover_from_top domain in
       let len = array_length_size (SizeDomain.bot ()) length in
-      if not can_recover_from_top then
+      let has_bot_elements = match domain with
+        | TrivialDomain -> true
+        | UnrolledDomain -> (* the elements after the unrolled ones *)
+          let factor = Z.of_int (GobConfig.get_int "ana.base.arrays.unrolling-factor") in
+          GobOption.for_all (Z.lt factor) (SizeDomain.to_int len)
+        | PartitionedDomain -> false
+      in
+      if has_bot_elements then
         Assumptions.add "Elements of local arrays are assumed to be written before they are read";
       Array (CArrays.make ~varAttr ~typAttr len (if can_recover_from_top then (init_value ai) else (bot_value ai)))
     (* | t when is_thread_type t -> Thread (ConcDomain.ThreadSet.empty ()) *)
