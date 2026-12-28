@@ -8,7 +8,7 @@ open AnalysisStateUtil
 module AllocaVars = SetDomain.ToppedSet(CilType.Varinfo)(struct let topname = "All alloca() Variables" end)
 module HeapVars = SetDomain.ToppedSet(CilType.Varinfo)(struct let topname = "All Heap Variables" end)
 
-(* Heap vars created by alloca() and deallocated at function exit * Heap vars deallocated by free() *)
+(* Heap vars which are deallocated for the caller at function exit: created by alloca(), or reused by [allocate] * Heap vars deallocated by free() *)
 module StackAndHeapVars = Lattice.Prod(AllocaVars)(HeapVars)
 
 module ThreadIdToJoinedThreadsMap = MapDomain.MapBot(ThreadIdDomain.ThreadLifted)(ConcDomain.FiniteMustThreadSet)
@@ -92,6 +92,57 @@ struct
     in
     HeapVars.iter side_effect_globals_to_heap_var freed_heap_vars
 
+  let heap_vars_of man ad =
+    Queries.AD.fold (fun addr vars ->
+        match addr with
+        | Queries.AD.Addr.Addr (v, _) when man.ask (Queries.IsHeapVar v) -> HeapVars.add v vars
+        | _ -> vars
+      ) ad (HeapVars.empty ())
+
+  (** The state after [f] has freed the blocks at [ad], except those of the heap vars [except]. *)
+  let free man (stack_vars, heap_vars) f ?(except=HeapVars.empty ()) ad =
+    if Queries.AD.may_be_unknown ad then
+      Assumptions.add "Memory that %s frees through an unknown pointer is assumed not to be accessed afterwards (useAfterFree)" f.vname;
+    let freed_vars = HeapVars.diff (heap_vars_of man ad) except in
+    (* Side-effect the tid that's freeing all the heap vars collected here *)
+    side_effect_mem_free man freed_vars (get_current_threadid man) (get_joined_threads man);
+    (stack_vars, HeapVars.join heap_vars freed_vars)
+
+  (** The state after the call of a library function that frees something other than its argument.
+      Shallow [Free] accesses (e.g. [pthread_mutex_destroy]) destroy an object, but do not free its block.
+      Deep ones free what the argument reaches, except the heap vars it points to: [getline] frees the buffer [*lineptr], but not the object that contains [*lineptr]. *)
+  let free_library man state f arglist =
+    LibraryDesc.Accesses.fold (LibraryFunctions.find f).accs (fun {kind; deep; _} exp state ->
+        if kind = Free && deep then (
+          let except = heap_vars_of man (man.ask (Queries.MayPointTo exp)) in
+          if HeapVars.cardinal except > 1 || HeapVars.exists (fun v -> man.ask (Queries.IsMultiple v)) except then
+            Assumptions.add "%s is assumed not to free a block allocated by the same malloc, calloc or realloc call as an object that %a may point to (the call inside an allocation wrapper, unless the wrapper is in ana.malloc.wrappers) (useAfterFree)" f.vname d_exp exp;
+          free man state f ~except (man.ask (Queries.ReachableFrom exp))
+        )
+        else
+          state
+      ) arglist state
+
+  (** The state after an allocation. If the current function cannot reach older blocks of the allocated heap var, only the new block can be accessed until it returns.
+      The variables of its callers may still point to older blocks, so the heap var is freed again for them at function exit. *)
+  let allocate man (stack_vars, heap_vars as state) =
+    let reaches v root =
+      (* [ReachableFrom] would warn about every unknown pointer *)
+      let ad = GobRef.wrap AnalysisState.should_warn false (fun () -> man.ask (Queries.ReachableFrom (AddrOf (Cil.var root)))) in
+      List.exists (CilType.Varinfo.equal v) (Queries.AD.to_var_may ad)
+    in
+    let reachable v =
+      let fd = Node.find_fundec man.node in
+      List.exists (reaches v) (fd.sformals @ fd.slocals) ||
+      List.exists (function
+          | GVar (g, _, _) | GVarDecl (g, _) -> not (isFunctionType g.vtype) && reaches v g
+          | _ -> false
+        ) !Cilfacade.current_file.globals
+    in
+    match man.ask (Queries.AllocVar Heap) with
+    | `Lifted v when HeapVars.mem v heap_vars && not (ThreadFlag.has_ever_been_multi (Analyses.ask_of_man man)) && not (reachable v) ->
+      (AllocaVars.add v stack_vars, HeapVars.remove v heap_vars)
+    | _ -> state
 
   (* TRANSFER FUNCTIONS *)
 
@@ -115,30 +166,17 @@ struct
     let state = man.local in
     let desc = LibraryFunctions.find f in
     match desc.special arglist with
-    | Free ptr ->
-      (* TODO: do this using Free Access events? *)
-      begin match man.ask (Queries.MayPointTo ptr) with
-        | ad when not (Queries.AD.is_top ad) ->
-          let pointed_to_heap_vars =
-            Queries.AD.fold (fun addr state ->
-                match addr with
-                | Queries.AD.Addr.Addr (var,_) when man.ask (Queries.IsAllocVar var) && man.ask (Queries.IsHeapVar var) -> HeapVars.add var state
-                | _ -> state
-              ) ad (HeapVars.empty ())
-          in
-          (* Side-effect the tid that's freeing all the heap vars collected here *)
-          side_effect_mem_free man pointed_to_heap_vars (get_current_threadid man) (get_joined_threads man);
-          (* Add all heap vars, which ptr points to, to the state *)
-          (fst state, HeapVars.join (snd state) pointed_to_heap_vars)
-        | _ -> state
-      end
+    | Free ptr -> free man state f (man.ask (Queries.MayPointTo ptr)) (* TODO: do this using Free Access events? *)
+    | Realloc { ptr; _ } -> allocate man (free man state f (man.ask (Queries.MayPointTo ptr))) (* also if [realloc] fails or does not move the block *)
+    | Malloc _
+    | Calloc _ -> allocate man state
     | Alloca _ ->
       (* Create fresh heap var for the alloca() call *)
       begin match man.ask (Queries.AllocVar Stack) with
         | `Lifted v -> (AllocaVars.add v (fst state), snd state)
         | _ -> state
       end
-    | _ -> state
+    | _ -> free_library man state f arglist
 
   let startstate v = D.bot ()
   let exitstate v = D.top ()
@@ -166,19 +204,19 @@ struct
         else
           Checks.safe Checks.Category.InvalidMemoryAccess
       in
-      if not (Queries.AD.is_top ad) then begin
-        let pointed_to_heap_vars =
-          Queries.AD.fold (fun addr vars ->
-              match addr with
-              | Queries.AD.Addr.Addr (v,_) when oman.ask (Queries.IsAllocVar v) -> v :: vars
-              | _ -> vars
-            ) ad []
-        in
-        (* Warn for all heap vars that the lval possibly points to *)
-        List.iter warn_for_heap_var pointed_to_heap_vars;
-        (* Warn for a potential multi-threaded UAF for all heap vars that the lval possibly points to *)
-        List.iter (fun heap_var -> warn_for_multi_threaded_access oman ~is_free heap_var undefined_behavior cwe_number) pointed_to_heap_vars
-      end;
+      if Queries.AD.may_be_unknown ad && (ThreadFlag.has_ever_been_multi (Analyses.ask_of_man oman) || not (D.is_bot oman.local)) then
+        Assumptions.add "Unknown pointer is assumed not to point to freed memory (useAfterFree)";
+      let pointed_to_heap_vars =
+        Queries.AD.fold (fun addr vars ->
+            match addr with
+            | Queries.AD.Addr.Addr (v,_) when oman.ask (Queries.IsAllocVar v) -> v :: vars
+            | _ -> vars
+          ) ad []
+      in
+      (* Warn for all heap vars that the lval possibly points to *)
+      List.iter warn_for_heap_var pointed_to_heap_vars;
+      (* Warn for a potential multi-threaded UAF for all heap vars that the lval possibly points to *)
+      List.iter (fun heap_var -> warn_for_multi_threaded_access oman ~is_free heap_var undefined_behavior cwe_number) pointed_to_heap_vars;
       man.local
     | _ ->
       man.local
