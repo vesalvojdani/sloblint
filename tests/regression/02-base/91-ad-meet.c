@@ -13,9 +13,9 @@ void blob_offsets(){
   // Relies on malloc uniqueness, but zero offset can be determined to be equal.
   __goblint_check(a == b);
 
-  // TODO: Determine bitoffsets for blocks (currently top)
-  __goblint_check(a + 4 == b + 4); //TODO
-  __goblint_check(a == b + 1 ); //TODO
+  // The offsets count objects of the type that the block was given.
+  __goblint_check(a + 4 == b + 4);
+  __goblint_check(a == b + 1 ); //FAIL
 }
 
 void array_offsets(){
