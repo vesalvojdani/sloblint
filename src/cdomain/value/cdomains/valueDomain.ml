@@ -941,15 +941,23 @@ struct
     in
     join malloc calloc
 
+  (** Whether the index in a block that is an element of an array of blocks, as [calloc] gives it, is that of a byte: the index of the element has been applied already.
+      [v] is the lvalue of the block. *)
+  let is_byte_of_struct (offs: offs) (v: lval option) =
+    match offs, v with
+    | `Index (_, `NoOffset), Some (Var {vtype; _}, _) -> Cilfacade.isStructType vtype
+    | _, _ -> false
+
   (* Funny, this does not compile without the final type annotation! *)
   let rec eval_offset (ask: VDQ.t) (x: t) (offs:offs) (exp:exp option) (v:lval option) (t:typ): t =
-    let rec do_eval_offset (x:t) (offs:offs) (l:lval option) (o:offset option): t =
+    let rec do_eval_offset ?(indexed=false) (x:t) (offs:offs) (l:lval option) (o:offset option): t =
       if M.tracing then M.traceli "eval_offset" "do_eval_offset %a %a (%a)" pretty x Offs.pretty offs (Pretty.docOpt (CilType.Exp.pretty ())) exp;
       let r =
         match x, offs with
         | Blob((va, _, zeroinit) as c), `Index (_, ox) ->
           begin
             let l', o' = shift_one_over l o in
+            let ox = if indexed && is_byte_of_struct offs v then offs else ox in
             let ev = do_eval_offset (Blobs.value c) ox l' o' in
             zero_init_calloced_memory zeroinit ev t
           end
@@ -998,7 +1006,7 @@ struct
               match x with
               | Array x ->
                 let e = determine_offset ask l o exp v in
-                do_eval_offset (CArrays.get ask x (e, idx)) offs l' o'
+                do_eval_offset ~indexed:true (CArrays.get ask x (e, idx)) offs l' o'
               | Address _ ->
                 begin
                   do_eval_offset x offs l' o' (* this used to be `blob `address -> we ignore the index *)
@@ -1023,30 +1031,41 @@ struct
   let update_offset ?(blob_destructive=false) (ask: VDQ.t) (x:t) (offs:offs) (value:t) (exp:exp option) (v:lval) (t:typ): t =
     (* A write to the bytes [b] of a struct, see PreValueDomain.PointerArith.
        If it is an assignment, the members that it may overlap become unknown. Otherwise, e.g. in a library function, it may be larger than [t]. *)
+    let uninit_struct compinfo =
+      let nstruct = Structs.create (fun fd -> Bot) compinfo in
+      let init_field nstruct fd = Structs.replace nstruct fd Bot in
+      List.fold_left init_field nstruct compinfo.cfields
+    in
     let write_bytes x b =
       match x, exp, PointerArith.size_of t with
       | Struct str, Some _, Some size ->
         let lo, hi = PointerArith.bounds b in
         let hi = Z.add hi size in
-        let write (fld: fieldinfo) old str =
-          let overlaps =
+        let rec write_struct start str = (* a struct that starts at byte [start] *)
+          Structs.fold (write_member start) str str
+        and write_member start (fld: fieldinfo) old str =
+          let overlap = (* where the member starts, if the write may overlap it *)
             match Cilfacade.fieldBitsOffsetOnly fld, bitsSizeOf fld.ftype with
             | first, bits ->
               let bits = Option.value fld.fbitfield ~default:bits in
-              Z.lt (Z.of_int (first / 8)) hi && (bits = 0 || Z.lt lo (Z.of_int ((first + bits + 7) / 8))) (* an array without length may extend to the end of the block *)
-            | exception SizeOfError _ -> true
+              let is_open = PointerArith.has_open_end fld.ftype in (* an array without length may extend to the end of the block *)
+              let byte bit = Z.add start (Z.of_int (bit / 8)) in
+              if Z.lt (byte first) hi && (is_open || Z.lt lo (byte (first + bits + 7))) then `From (byte first) else `None
+            | exception SizeOfError _ -> `Unknown
           in
-          if overlaps then
+          match overlap, old, top_value ~varAttr:fld.fattr fld.ftype, Cil.unrollType fld.ftype with
+          | `None, _, _, _ -> str
+          | `From start, Struct s, Struct _, _ -> Structs.replace str fld (Struct (write_struct start s))
+          | `From start, Bot, Struct _, TComp (c, _) -> Structs.replace str fld (Struct (write_struct start (uninit_struct c)))
+          | _, _, unknown, _ ->
             (* An unknown pointer keeps the addresses that it may have, so that what they point to is still found. *)
-            let unknown = match top_value ~varAttr:fld.fattr fld.ftype, value with
-              | Address _ as unknown, Address _ -> join unknown value
-              | unknown, _ -> unknown
+            let unknown = match unknown, value with
+              | Address _, Address _ -> join unknown value
+              | _, _ -> unknown
             in
             Structs.replace str fld (join old unknown)
-          else
-            str
         in
-        Struct (Structs.fold write str str)
+        Struct (write_struct Z.zero str)
       | _, _, _ -> top ()
     in
     let is_struct = function Struct _ -> true | _ -> false in
@@ -1055,11 +1074,6 @@ struct
       match Structs.keys str with
       | f :: _ -> not (CilType.Compinfo.equal f.fcomp fld.fcomp)
       | [] -> false
-    in
-    let uninit_struct compinfo =
-      let nstruct = Structs.create (fun fd -> Bot) compinfo in
-      let init_field nstruct fd = Structs.replace nstruct fd Bot in
-      List.fold_left init_field nstruct compinfo.cfields
     in
     let rec do_update_offset ?(bitfield:int option=None) ?(indexed=false) (x:t) (offs:offs) (l:lval option) (o:offset option):t =
       if M.tracing then M.traceli "update_offset" "do_update_offset %a %a (%a) %a" pretty x Offs.pretty offs (Pretty.docOpt (CilType.Exp.pretty ())) exp pretty value;
@@ -1071,6 +1085,7 @@ struct
         | Blob (x,s,zeroinit), `Index (_,ofs) ->
           begin
             let l', o' = shift_one_over l o in
+            let ofs = if indexed && is_byte_of_struct offs (Some v) then offs else ofs in
             let x = match ofs, v with
               | `Index _, (Var {vtype; _}, _) when Cilfacade.isStructType vtype -> (* a byte of a struct *)
                 begin match zero_init_calloced_memory zeroinit x vtype, Cil.unrollType vtype with
