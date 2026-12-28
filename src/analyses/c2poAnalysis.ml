@@ -191,6 +191,15 @@ struct
     if M.tracing then M.trace "c2po-function" "return: exp_opt: %a; state: %a; result: %a" (Pretty.docOpt (d_exp ())) exp_opt D.pretty ctx.local D.pretty res;
     res
 
+  (** Whether an allocation may return the null pointer, which is in no block and equal to other null pointers. *)
+  let may_alloc_null ask fail_option sizes =
+    let may_be_zero size =
+      match ask.Queries.f (EvalInt size) with
+      | `Lifted i -> ValueDomain.ID.equal_to Z.zero i <> `Neq
+      | _ -> true
+    in
+    GobConfig.get_bool fail_option || List.exists may_be_zero sizes
+
   (** var_opt is the variable we assign to. It has type lval. v=malloc.*)
   let special ctx lval_opt v exprs =
     let desc = LibraryFunctions.find v in
@@ -210,6 +219,9 @@ struct
               let lterm = T.of_lval ask lval in
               let cc = D.remove_may_equal_terms ask size lterm d.data in
               let cc = begin match desc.special exprs with
+                | Malloc size when may_alloc_null ask "sem.malloc.fail" [size] -> cc
+                | Calloc { count; size } when may_alloc_null ask "sem.malloc.fail" [count; size] -> cc
+                | Alloca size when may_alloc_null ask "sem.alloca.fail" [size] -> cc
                 | Malloc _
                 | Calloc _
                 | Alloca _ -> (* No Realloc because it may return the same pointer. *)
