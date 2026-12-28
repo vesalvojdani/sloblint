@@ -5,6 +5,7 @@ open Pretty
 open GobConfig
 
 module M = Messages
+module PointerArith = PreValueDomain.PointerArith
 
 (* Some helper functions to avoid flagging race warnings on atomic types, and
  * other irrelevant stuff, such as mutexes and functions. *)
@@ -303,23 +304,111 @@ let rec add_distribute_outer ~side ~side_empty (ts: typsig) (o: Offset.Unit.t) =
 
   if M.tracing then M.traceu "access" "add_distribute_outer"
 
-(** Add access to known variable with offsets or unknown variable from expression. *)
-let add ~side ~side_empty e voffs =
+(** Type of the memory accessed through expression [e], if known.
+    The access is through [e] as a pointer, usually [&lval]. *)
+let access_type (e: exp): typ option =
+  match Cil.unrollType (Cilfacade.typeOf e) with
+  | TPtr (t, _) ->
+    begin match Cil.unrollType t with
+      | TVoid _ | TFun _ -> None
+      | _ -> Some t
+    end
+  | _ -> None
+  | exception Cilfacade.TypeOfError _ -> None
+
+(** The sub-objects of an object of type [t] that an access of type [acc_t] at offset [o] may touch.
+    An access is checked in the race trie against accesses at the same offset and at its prefixes and extensions,
+    so if it does not stay in the sub-object that its offset names, it has to be recorded for the others that it reaches, too.
+
+    + If the access stays in the sub-object that [o] names, this is the result. This includes accesses through a pointer to a smaller type.
+    + If it leaves this sub-object, for example through a pointer to a larger type, by pointer arithmetic, or as a field of another structure,
+      {!PointerArith.add} gives its bytes in the smallest sub-object around it that contains the access, and the result is all members and elements
+      that overlap with these bytes, in a union those of every member.
+    + All elements of an array are one memory location, and so are all objects of a block, whose index is left out: [alloc[1].f] is recorded as [alloc.f].
+    + An access of unknown size (through [void *], e.g. by a library function) may touch everything from its start to the end of the object.
+      If [block], other objects of the type may follow, so it may touch every member.
+    + An access to a bit-field (no pointer can point to one) covers exactly that bit-field. *)
+let reached_offsets ~(block: bool) (acc_t: typ option) (t: typ) (o: PreValueDomain.Offs.t): Offset.Unit.t list =
+  let eight = Z.of_int 8 in
+  let bits_of t = Option.map (Z.mul eight) (PointerArith.size_of t) in
+  let position f = (* of a field in its structure, in bits *)
+    match Cilfacade.fieldBitsOffsetOnly f with
+    | b -> Some (Z.of_int b)
+    | exception Cil.SizeOfError _ -> None
+  in
+  let index o = `Index ((), o) in
+  let field f o = `Field (f, o) in
+  (* The sub-objects of an object of type [t] that overlap with the bits from [lo] to before [end_], relative to the start of the object. *)
+  let rec overlapping t (lo, end_): Offset.Unit.t list =
+    let is_before_end x = GobOption.for_all (Z.lt x) end_ in
+    if Z.leq lo Z.zero && (match end_, bits_of t with None, _ -> true | Some end_, Some size -> Z.geq end_ size | Some _, None -> false) then
+      [`NoOffset]
+    else
+      match Cil.unrollType t with
+      | TComp ({cfields; _}, _) ->
+        let member (f: fieldinfo) =
+          match position f, (match f.fbitfield with Some bits -> Some (Z.of_int bits) | None -> bits_of f.ftype) with
+          | None, _ -> [field f `NoOffset]
+          | Some start, size when is_before_end start && GobOption.for_all (fun size -> Z.lt lo (Z.add start size)) size ->
+            if f.fbitfield <> None then
+              [field f `NoOffset]
+            else
+              List.map (field f) (overlapping f.ftype (Z.sub lo start, Option.map (fun end_ -> Z.sub end_ start) end_))
+          | _, _ -> []
+        in
+        begin match List.concat_map member cfields with
+          | [] -> [`NoOffset] (* only padding *)
+          | os -> os
+        end
+      | TArray (et, _, _) ->
+        begin match bits_of et, end_ with
+          | Some size, Some end_ when Z.equal (Z.fdiv lo size) (Z.fdiv (Z.pred end_) size) ->
+            let start = Z.mul size (Z.fdiv lo size) in
+            List.map index (overlapping et (Z.sub lo start, Some (Z.sub end_ start)))
+          | _, _ -> [index `NoOffset]
+        end
+      | _ -> [`NoOffset]
+  in
+  let first i = Z.max Z.zero (fst (PointerArith.bounds i)) in
+  let rec members ~width ~indexed t (o: PreValueDomain.Offs.t) =
+    match o, Cil.unrollType t with
+    | `NoOffset, _ -> [`NoOffset]
+    | `Field (f, o), (TComp _ | TVoid _ (* block whose type is not known *)) -> List.map (field f) (members ~width ~indexed:false f.ftype o)
+    | `Field _, _ -> [`NoOffset] (* The object is used as one of another type. *)
+    | `Index (_, o), TArray (et, _, _) -> List.map index (members ~width ~indexed:true et o)
+    | `Index (_, o), _ when not indexed -> members ~width ~indexed:true t o
+    | `Index (b, _), _ -> overlapping t (Z.mul eight (first b), Some (Z.mul eight (Z.add (snd (PointerArith.bounds b)) width)))
+  in
+  let rec start ~indexed t (o: PreValueDomain.Offs.t) = (* the first bit of [o] *)
+    match o, Cil.unrollType t with
+    | `NoOffset, _ -> Z.zero
+    | `Field (f, o), _ -> Z.add (Option.value (position f) ~default:Z.zero) (start ~indexed:false f.ftype o)
+    | `Index (i, o), TArray (et, _, _) -> Z.add (Z.mul (Option.value (bits_of et) ~default:Z.zero) (first i)) (start ~indexed:true et o)
+    | `Index (_, o), _ when not indexed -> start ~indexed:true t o
+    | `Index (b, _), _ -> Z.mul eight (first b)
+  in
+  match Option.bind acc_t PointerArith.size_of with
+  | Some width -> List.concat_map (members ~width ~indexed:false t) (PointerArith.add ~width ~target:None t o (PointerArith.zero ()))
+  | None when block && not (PointerArith.has_open_end t) -> [`NoOffset]
+  | None -> overlapping t (start ~indexed:false t o, None)
+
+(** Add access to known variable with offsets or unknown variable from expression.
+    [block] is whether the variable may be a block of several objects of its type. *)
+let add ~side ~side_empty ?(block=true) e voffs =
   begin match voffs with
     | Some (v, o) -> (* known variable *)
-      if M.tracing then M.traceli "access" "add var %a%a" CilType.Varinfo.pretty v CilType.Offset.pretty o;
-      let memo = (`Var v, Offset.Unit.of_cil o) in
-      add_one ~side memo
+      if M.tracing then M.traceli "access" "add var %a%a" CilType.Varinfo.pretty v Offset.Unit.pretty (Offset.Unit.of_offs o);
+      List.iter (fun o -> add_one ~side (`Var v, o)) (reached_offsets ~block (access_type e) v.vtype o)
     | None -> (* unknown variable *)
       if M.tracing then M.traceli "access" "add type %a" CilType.Exp.pretty e;
       let ty = get_val_type e in (* extract old acc_typ from expression *)
-      let (t, o) = match ty with (* convert acc_typ to type-based Memo (components) *)
-        | `Struct (c, o) -> (TComp (c, []), o)
-        | `Type t -> (t, `NoOffset)
-      in
-      match o with
-      | `NoOffset when not !collect_direct_arithmetic && isArithmeticType t -> ()
-      | _ -> add_distribute_outer ~side ~side_empty (Cil.typeSig t) o (* distribute to variables and outer offsets *)
+      match ty with (* convert acc_typ to type-based Memo (components) *)
+      | `Struct (c, o) ->
+        let t = TComp (c, []) in
+        reached_offsets ~block:false (access_type e) t (Offset.Poly.map_indices (fun () -> PreValueDomain.IndexDomain.top ()) o)
+        |> List.iter (add_distribute_outer ~side ~side_empty (Cil.typeSig t)) (* distribute to variables and outer offsets *)
+      | `Type t when not !collect_direct_arithmetic && isArithmeticType t -> ()
+      | `Type t -> add_distribute_outer ~side ~side_empty (Cil.typeSig t) `NoOffset (* distribute to variables and outer offsets *)
   end;
   if M.tracing then M.traceu "access" "add"
 

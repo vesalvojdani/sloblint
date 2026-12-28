@@ -322,9 +322,9 @@ struct
         Obj.obj (oman.ask (PartAccess (Memory {exp; var_opt=vo; kind})))
       in
       let node = man.prev_node in
-      let add_access conf voffs =
+      let add_access conf ?block voffs =
         let acc = part_access (Option.map fst voffs) in
-        Access.add ~side:(side_access oman {conf; kind; atomic; node; exp; acc}) ~side_empty:(side_access_empty oman) exp voffs;
+        Access.add ~side:(side_access oman {conf; kind; atomic; node; exp; acc}) ~side_empty:(side_access_empty oman) ?block exp voffs;
       in
       let add_access_struct conf ci =
         let acc = part_access None in
@@ -339,8 +339,7 @@ struct
         let f addr =
           match addr with
           | AD.Addr.Addr (g,o) when g.vglob || ThreadEscape.has_escaped oask g ->
-            let coffs = ValueDomain.Offs.to_cil o in
-            add_access conf (Some (g, coffs))
+            add_access conf ~block:(oask.f (IsAllocVar g)) (Some (g, o))
           | UnknownPtr -> add_access conf None
           | _ -> ()
         in

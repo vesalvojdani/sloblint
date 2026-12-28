@@ -401,7 +401,10 @@ struct
 
   exception CastError of string
 
-  let typ_eq t1 t2 = match typeSig t1, typeSig t2 with
+  let typ_eq t1 t2 =
+    (* Qualifiers do not matter for the object that an address leads to. *)
+    let type_sig = typeSigWithAttrs (List.filter (fun (Attr (name, _)) -> not (List.mem name ["const"; "pconst"; "volatile"; "restrict"]))) in
+    match type_sig t1, type_sig t2 with
     (* f() and f(void) are not the same (1. no args specified, 2. specified as no args), but we don't care for function pointer casts TODO why does CIL have type f(void) for function definitions f(){..}? *)
     | TSFun (r1, None, false, _), TSFun (r2, Some [], false, _)
     | TSFun (r1, Some [], false, _), TSFun (r2, None, false, _)
@@ -417,11 +420,20 @@ struct
       | TArray(t, Some exp, args) -> TArray(stripVarLenArr t, None, args)
       | t -> t
     in
-    let rec adjust_offs v o d =
-      let ta = try Addr.Offs.type_of ~base:v.vtype o with Offset.Type_of_error (t,s) -> raise (CastError s) in
-      let info = GobPretty.sprintf "Ptr-Cast %a from %a to %a" Addr.pretty (Addr.Addr (v,o)) d_type ta d_type t in
-      if M.tracing then M.tracel "casta" "%s" info; (* TODO: inline info? *)
-      let err s = raise (CastError (s ^ " (" ^ info ^ ")")) in
+    (* Whether the last step of an offset leads to the start of the object before it: the first member of a struct, or the first element of an array. *)
+    let rec is_last_step_zero = function
+      | `Field (_, `NoOffset)
+      | `Index (_, `NoOffset) as o -> Addr.Offs.cmp_zero_offset o = `MustZero
+      | `Field (_, o)
+      | `Index (_, o) -> is_last_step_zero o
+      | `NoOffset -> false
+    in
+    (* [in_struct] is whether the offset has been moved to the first member of a struct. *)
+    let rec adjust_offs ?(in_struct=false) v o d =
+      let ta = try PointerArith.type_of ~base:v.vtype o with Offset.Type_of_error (t,s) -> raise (CastError (if M.tracing then Lazy.force s else "no type")) in
+      let info () = GobPretty.sprintf "Ptr-Cast %a from %a to %a" Addr.pretty (Addr.Addr (v,o)) d_type ta d_type t in
+      if M.tracing then M.tracel "casta" "%s" (info ()); (* TODO: inline info? *)
+      let err s = raise (CastError (if M.tracing then s ^ " (" ^ info () ^ ")" else s)) in (* only traced, and the text is expensive *)
       match Stdlib.compare (bitsSizeOf (stripVarLenArr t)) (bitsSizeOf (stripVarLenArr ta)) with (* TODO is it enough to compare the size? -> yes? *)
       | 0 ->
         if M.tracing then M.tracel "casta" "same size";
@@ -431,7 +443,7 @@ struct
         if M.tracing then M.tracel "casta" "cast to bigger size";
         if d = Some false then err "Ptr-cast to type of incompatible size!" else
         if o = `NoOffset then err "Ptr-cast to outer type, but no offset to remove."
-        else if Addr.Offs.cmp_zero_offset o = `MustZero then adjust_offs v (Addr.Offs.remove_offset o) (Some true)
+        else if is_last_step_zero o then adjust_offs v (Addr.Offs.remove_offset o) (Some true)
         else err "Ptr-cast to outer type, but possibly from non-zero offset."
       | _ -> (* cast to smaller/inner type *)
         if M.tracing then M.tracel "casta" "cast to smaller size";
@@ -440,9 +452,11 @@ struct
             (* struct to its first field *)
             | TComp ({cfields = fi::_; _}, _), _ ->
               if M.tracing then M.tracel "casta" "cast struct to its first field";
-              adjust_offs v (Addr.Offs.add_offset o (`Field (fi, `NoOffset))) (Some false)
+              adjust_offs ~in_struct:true v (Addr.Offs.add_offset o (`Field (fi, `NoOffset))) (Some false)
             (* array of the same type but different length, e.g. assign array (with length) to array-ptr (no length) *)
             | TArray (t1, _, _), TArray (t2, _, _) when typ_eq t1 t2 -> o
+            (* A pointer to a struct that is cast to a pointer to characters (C11 6.3.2.3p7) or other scalars can be moved over all of the struct, and not only over an array at its start. *)
+            | TArray _, _ when in_struct && Cil.isScalarType t -> err "Cast of struct that starts with an array to pointer to scalar."
             (* array to its first element *)
             | TArray _, _ ->
               if M.tracing then M.tracel "casta" "cast array to its first element";
@@ -461,9 +475,16 @@ struct
           | TFloat _, _
           | _, TFloat _ -> UnknownPtr
           | TVoid _, _ when not (Cilfacade.isCharType t) -> (* we had no information about the type (e.g. malloc), so we add it; ignore for casts to char* since they're special conversions (N1570 6.3.2.3.7) *)
-            Addr ({ v with vtype = t }, o) (* HACK: equal varinfo with different type, causes inconsistencies down the line, when we again assume vtype being "right", but joining etc gives no consideration to which type version to keep *)
+            let o = match o with
+              | `Index (i, `NoOffset) -> PointerArith.convert ~from:vtype ~into:t i
+              | o -> o
+            in
+            Addr ({ v with vtype = t }, o) (* HACK: equal varinfo with different type, causes inconsistencies down the line, when we again assume vtype being "right". Addresses with an index are only joined if they have the same type, see [AddressLatticeRepr.UnitOffsetRepr]. *)
           | _, _ ->
-            begin try Addr (v, (adjust_offs v o None)) (* cast of one address by adjusting the abstract offset *)
+            begin try
+                match PointerArith.resolve ~arrays:false ~target:t vtype o with
+                | Some o -> Addr (v, o)
+                | None -> Addr (v, (adjust_offs v o None)) (* cast of one address by adjusting the abstract offset *)
               with
               | CastError s -> (* don't know how to handle this cast :( *)
                 if M.tracing then M.tracel "caste" "%s" s;
@@ -920,15 +941,23 @@ struct
     in
     join malloc calloc
 
+  (** Whether the index in a block that is an element of an array of blocks, as [calloc] gives it, is that of a byte: the index of the element has been applied already.
+      [v] is the lvalue of the block. *)
+  let is_byte_of_struct (offs: offs) (v: lval option) =
+    match offs, v with
+    | `Index (_, `NoOffset), Some (Var {vtype; _}, _) -> Cilfacade.isStructType vtype
+    | _, _ -> false
+
   (* Funny, this does not compile without the final type annotation! *)
   let rec eval_offset (ask: VDQ.t) (x: t) (offs:offs) (exp:exp option) (v:lval option) (t:typ): t =
-    let rec do_eval_offset (x:t) (offs:offs) (l:lval option) (o:offset option): t =
+    let rec do_eval_offset ?(indexed=false) (x:t) (offs:offs) (l:lval option) (o:offset option): t =
       if M.tracing then M.traceli "eval_offset" "do_eval_offset %a %a (%a)" pretty x Offs.pretty offs (Pretty.docOpt (CilType.Exp.pretty ())) exp;
       let r =
         match x, offs with
         | Blob((va, _, zeroinit) as c), `Index (_, ox) ->
           begin
             let l', o' = shift_one_over l o in
+            let ox = if indexed && is_byte_of_struct offs v then offs else ox in
             let ev = do_eval_offset (Blobs.value c) ox l' o' in
             zero_init_calloced_memory zeroinit ev t
           end
@@ -977,12 +1006,15 @@ struct
               match x with
               | Array x ->
                 let e = determine_offset ask l o exp v in
-                do_eval_offset (CArrays.get ask x (e, idx)) offs l' o'
+                do_eval_offset ~indexed:true (CArrays.get ask x (e, idx)) offs l' o'
               | Address _ ->
                 begin
                   do_eval_offset x offs l' o' (* this used to be `blob `address -> we ignore the index *)
                 end
               | x when IndexDomain.equal_to Z.zero idx = `Eq -> eval_offset ask x offs exp v t (* TODO: why recursive call to outer function? *)
+              | Struct str when offs = `NoOffset && Structs.fold (fun _ v acc -> acc || match v with Address _ -> true | _ -> false) str false ->
+                (* The bytes of a pointer are unknown, but keep the addresses that it may have, so that what they point to is still found. *)
+                Structs.fold (fun _ v acc -> match v with Address _ -> join acc v | _ -> acc) str (Address AD.top_ptr)
               | Top -> M.info ~category:Imprecise "Trying to read an index, but the array is unknown"; top ()
               | _ -> M.warn ~category:Imprecise ~tags:[Category Program] "Trying to read an index, but was not given an array (%a)" pretty x; top ()
             end
@@ -997,7 +1029,53 @@ struct
     do_eval_offset x offs l o
 
   let update_offset ?(blob_destructive=false) (ask: VDQ.t) (x:t) (offs:offs) (value:t) (exp:exp option) (v:lval) (t:typ): t =
-    let rec do_update_offset ?(bitfield:int option=None) (x:t) (offs:offs) (l:lval option) (o:offset option):t =
+    (* A write to the bytes [b] of a struct, see PreValueDomain.PointerArith.
+       If it is an assignment, the members that it may overlap become unknown. Otherwise, e.g. in a library function, it may be larger than [t]. *)
+    let uninit_struct compinfo =
+      let nstruct = Structs.create (fun fd -> Bot) compinfo in
+      let init_field nstruct fd = Structs.replace nstruct fd Bot in
+      List.fold_left init_field nstruct compinfo.cfields
+    in
+    let write_bytes x b =
+      match x, exp, PointerArith.size_of t with
+      | Struct str, Some _, Some size ->
+        let lo, hi = PointerArith.bounds b in
+        let hi = Z.add hi size in
+        let rec write_struct start str = (* a struct that starts at byte [start] *)
+          Structs.fold (write_member start) str str
+        and write_member start (fld: fieldinfo) old str =
+          let overlap = (* where the member starts, if the write may overlap it *)
+            match Cilfacade.fieldBitsOffsetOnly fld, bitsSizeOf fld.ftype with
+            | first, bits ->
+              let bits = Option.value fld.fbitfield ~default:bits in
+              let is_open = PointerArith.has_open_end fld.ftype in (* an array without length may extend to the end of the block *)
+              let byte bit = Z.add start (Z.of_int (bit / 8)) in
+              if Z.lt (byte first) hi && (is_open || Z.lt lo (byte (first + bits + 7))) then `From (byte first) else `None
+            | exception SizeOfError _ -> `Unknown
+          in
+          match overlap, old, top_value ~varAttr:fld.fattr fld.ftype, Cil.unrollType fld.ftype with
+          | `None, _, _, _ -> str
+          | `From start, Struct s, Struct _, _ -> Structs.replace str fld (Struct (write_struct start s))
+          | `From start, Bot, Struct _, TComp (c, _) -> Structs.replace str fld (Struct (write_struct start (uninit_struct c)))
+          | _, _, unknown, _ ->
+            (* An unknown pointer keeps the addresses that it may have, so that what they point to is still found. *)
+            let unknown = match unknown, value with
+              | Address _, Address _ -> join unknown value
+              | _, _ -> unknown
+            in
+            Structs.replace str fld (join old unknown)
+        in
+        Struct (write_struct Z.zero str)
+      | _, _, _ -> top ()
+    in
+    let is_struct = function Struct _ -> true | _ -> false in
+    (* Whether [fld] is a member of another struct type than [str], e.g. because an allocated block is used at two types. *)
+    let is_other_struct str (fld: fieldinfo) =
+      match Structs.keys str with
+      | f :: _ -> not (CilType.Compinfo.equal f.fcomp fld.fcomp)
+      | [] -> false
+    in
+    let rec do_update_offset ?(bitfield:int option=None) ?(indexed=false) (x:t) (offs:offs) (l:lval option) (o:offset option):t =
       if M.tracing then M.traceli "update_offset" "do_update_offset %a %a (%a) %a" pretty x Offs.pretty offs (Pretty.docOpt (CilType.Exp.pretty ())) exp pretty value;
       let mu = function Blob (Blob (y, s', zeroinit), s, _) -> Blob (y, SizeDomain.join s s', zeroinit) | x -> x in
       let r =
@@ -1007,8 +1085,16 @@ struct
         | Blob (x,s,zeroinit), `Index (_,ofs) ->
           begin
             let l', o' = shift_one_over l o in
-            let x = zero_init_calloced_memory zeroinit x t in
-            mu (Blob (join x (do_update_offset x ofs l' o'), s, zeroinit))
+            let ofs = if indexed && is_byte_of_struct offs (Some v) then offs else ofs in
+            let x = match ofs, v with
+              | `Index _, (Var {vtype; _}, _) when Cilfacade.isStructType vtype -> (* a byte of a struct *)
+                begin match zero_init_calloced_memory zeroinit x vtype, Cil.unrollType vtype with
+                  | Bot, TComp (c, _) -> Struct (uninit_struct c)
+                  | x, _ -> x
+                end
+              | _, _ -> zero_init_calloced_memory zeroinit x t
+            in
+            mu (Blob (join x (do_update_offset ~indexed:true x ofs l' o'), s, zeroinit))
           end
         | Blob (x,s,zeroinit), `Field(f, _) ->
           begin
@@ -1096,6 +1182,12 @@ struct
               end
             | `Field (fld, offs) when fld.fcomp.cstruct -> begin
                 match x with
+                | Struct str when is_other_struct str fld ->
+                  let size_of (f: fieldinfo) = PointerArith.size_of (TComp (f.fcomp, [])) in
+                  if size_of fld <> None && Option.equal Z.equal (size_of fld) (size_of (List.hd (Structs.keys str))) then
+                    write_bytes x (Offs.to_index (`Field (fld, offs)))
+                  else
+                    top ()
                 | Struct str ->
                   begin
                     let l', o' = shift_one_over l o in
@@ -1103,12 +1195,7 @@ struct
                     Struct (Structs.replace str fld value')
                   end
                 | Bot ->
-                  let init_comp compinfo =
-                    let nstruct = Structs.create (fun fd -> Bot) compinfo in
-                    let init_field nstruct fd = Structs.replace nstruct fd Bot in
-                    List.fold_left init_field nstruct compinfo.cfields
-                  in
-                  let strc = init_comp fld.fcomp in
+                  let strc = uninit_struct fld.fcomp in
                   let l', o' = shift_one_over l o in
                   Struct (Structs.replace strc fld (do_update_offset Bot offs l' o'))
                 | Top -> M.warn ~category:Imprecise "Trying to update a field, but the struct is unknown"; top ()
@@ -1147,12 +1234,14 @@ struct
                 | Top -> M.warn ~category:Imprecise "Trying to update a field, but the union is unknown"; top ()
                 | _ -> M.warn ~category:Imprecise "Trying to update a field, but was not given a union"; top ()
               end
+            | `Index (b, `NoOffset) when indexed && is_struct x -> write_bytes x b
+            | `Index (idx, `Index (b, `NoOffset)) when not indexed && is_struct x && IndexDomain.equal_to Z.zero idx = `Eq -> write_bytes x b
             | `Index (idx, offs) -> begin
                 let l', o' = shift_one_over l o in
                 match x with
                 | Array x' ->
                   let e = determine_offset ask l o exp (Some v) in
-                  let new_value_at_index = do_update_offset (CArrays.get ask x' (e,idx)) offs l' o' in
+                  let new_value_at_index = do_update_offset ~indexed:true (CArrays.get ask x' (e,idx)) offs l' o' in
                   let new_array_value = CArrays.set ask x' (e, idx) new_value_at_index in
                   Array new_array_value
                 | Bot ->
