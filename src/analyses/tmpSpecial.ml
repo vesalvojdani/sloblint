@@ -15,7 +15,7 @@ struct
   module ML = LibraryDesc.MathLifted
   module Deps = SetDomain.Reverse (SetDomain.ToppedSet (CilType.Exp) (struct let topname = "All" end))
   module MLDeps = Lattice.Prod (ML) (Deps)
-  module D = MapDomain.MapBot (Mval.Exp) (MLDeps)
+  module D = MapDomain.MapTop_LiftBot (Mval.Exp) (MLDeps) (* an equivalence must hold on all paths *)
 
   let invalidate may_change st =
     D.filter (fun _ (ml, deps) -> Deps.for_all (fun arg -> not (may_change arg)) deps) st
@@ -28,11 +28,11 @@ struct
 
   let enter man (lval: lval option) fexp (f:fundec) (args:exp list) : (D.t * D.t) list =
     (* For now we only track relationships intraprocedurally. *)
-    [man.local, D.bot ()]
+    [man.local, D.top ()]
 
-  let combine man (lval:lval option) fexp (f:fundec) (args:exp list) fc (au:D.t) f_ask : D.t =
-    (* For now we only track relationships intraprocedurally. *)
-    D.bot ()
+  let combine_env man (lval:lval option) fexp (f:fundec) (args:exp list) fc (au:D.t) f_ask : D.t =
+    (* For now we only track relationships intraprocedurally. In a recursive call, those in au are about the variables of another activation. *)
+    D.top ()
 
   let special man (lval: lval option) (f:varinfo) (arglist:exp list) : D.t =
     let d = man.local in
@@ -54,9 +54,9 @@ struct
     let d =
       match lval, desc.special arglist with
       | Some ((Var v, offs) as lv), (Math { fun_args; }) ->
-        (* only add descriptor, if none of the args is written by the assignment, invalidating the equivalence *)
+        (* only add descriptor, if none of the args is written by the assignment or may be changed by other threads, invalidating the equivalence *)
         (* actually it would be necessary to check here, if one of the arguments is written by the call. However this is not the case for any of the math functions and no other functions are covered so far *)
-        if List.exists (fun arg -> VarEq.may_change ask lv arg) arglist then
+        if List.exists (VarEq.may_change ask lv) arglist || List.exists (VarEq.is_shared ask) (Lval lv :: arglist) then
           d
         else
           D.add (v, Offset.Exp.of_cil offs) ((ML.lift fun_args, Deps.of_list ((Lval lv)::arglist))) d
@@ -75,8 +75,8 @@ struct
       else ml
     | _ -> Queries.Result.top q
 
-  let startstate v = D.bot ()
-  let threadenter man ~multiple lval f args = [D.bot ()]
+  let startstate v = D.top ()
+  let threadenter man ~multiple lval f args = [D.top ()]
   let threadspawn man ~multiple lval f args fman = man.local
   let exitstate  v = D.bot ()
 end
