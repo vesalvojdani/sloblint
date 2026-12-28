@@ -244,7 +244,7 @@ struct
     let max_i = BatOption.default f (Idx.maximal i) in
     if Z.geq min_i f then (xl, (Val.join xr v))
     else if Z.lt max_i f then ((update_unrolled_values min_i max_i), xr)
-    else ((update_unrolled_values min_i (Z.of_int ((factor ())-1))), (Val.join xr v))
+    else ((update_unrolled_values min_i max_i), (Val.join xr v)) (* max_i is behind the unrolled elements, so none of them is updated strongly *)
   let set ask (xl, xr) (ie, i) v =
     match ie with
     | Some ie when Offset.Index.Exp.is_all ie ->
