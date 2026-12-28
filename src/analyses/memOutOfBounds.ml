@@ -81,6 +81,7 @@ struct
     in
     let rec offset_contains_a_ptr = function
       | NoOffset -> false
+      | Index (e, o) when Offset.Index.Exp.is_any e -> offset_contains_a_ptr o (* contains a string constant *)
       | Index (e, o) -> exp_contains_a_ptr e || offset_contains_a_ptr o
       | Field (_, o) -> offset_contains_a_ptr o
     in
@@ -236,6 +237,8 @@ struct
       check_exp_for_oob_access man ~is_implicitly_derefed e1;
       check_exp_for_oob_access man ~is_implicitly_derefed e2;
       check_exp_for_oob_access man ~is_implicitly_derefed e3
+    | StartOf (Mem e, _)
+    | AddrOf (Mem e, _) when isZero (stripCasts e) -> () (* the address of a member at the null pointer, as in offsetof and container_of, accesses nothing *)
     | Lval lval
     | StartOf lval
     | AddrOf lval -> check_lval_for_oob_access man ~is_implicitly_derefed lval (* TODO: StartOf and AddrOf don't actually access, so this does spurious checks (moving over to access events would fix this) *)
