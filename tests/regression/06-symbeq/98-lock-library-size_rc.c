@@ -35,7 +35,7 @@ int main(void) {
   pthread_create(&id, NULL, t_fun, p);
   change(p, 1);
   pthread_mutex_lock(&m[i]);
-  memset(&a[i], 0, sizeof(a)); // RACE!
+  memset(&a[i], 0, 4 * sizeof(int)); // RACE!
   pthread_mutex_unlock(&m[i]);
   pthread_join(id, NULL);
   return 0;
