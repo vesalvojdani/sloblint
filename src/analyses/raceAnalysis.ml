@@ -22,7 +22,8 @@ open Analyses
     + access to [(struct T).s.f] can race with type-based access like [(struct S)], which is a combination of the above;
     + access to an allocated block can race with every type-based access, because the block has no declared type;
     + with [ana.race.different-types], type-based accesses with different roots can race, because both may be to one block,
-      and access to a variable whose address is taken can race with type-based access like [(char)]. Otherwise these are assumed not to race.
+      and access to a variable whose address is taken can race with type-based access like [(char)] or at a type that its type does not contain.
+      Otherwise these are assumed not to race.
 
     These are accounted for lazily (unlike in the past).
 
@@ -295,34 +296,47 @@ struct
             | `Var v -> man.ask (IsAllocVar v)
             | `Type _ -> false
           in
+          let has_no_pointer = match g' with (* no access through a pointer can reach this memory *)
+            | `Var v -> v.vstorage = Static && not v.vaddrof
+            | `Type _ -> false
+          in
           (* Accesses through pointers with unknown targets that may reach this memory, although the declared types do not relate their memory locations. *)
           let others = match g' with
             | `Var _ when is_block -> unknown_accesses man (fun _ -> true) (* no declared type *)
-            | `Var v when (v.vaddrof || v.vstorage = Extern) && not (Cil.isFunctionType v.vtype) -> unknown_accesses man Access.is_byte_typsig
+            | `Var v when (v.vaddrof || v.vstorage = Extern) && not (Cil.isFunctionType v.vtype) ->
+              let is_contained = Access.contained_types v.vtype in
+              unknown_accesses man (fun ts -> Access.is_byte_typsig ts || not (is_contained ts)) (* the others are type suffixes *)
             | `Var _ -> Access.AS.empty ()
             | `Type ts -> unknown_accesses man (fun ts' -> CilType.Typsig.compare ts ts' < 0) (* both may reach one block; checked from one side *)
           in
-          let checked_others, assumed_others =
-            if is_block || GobConfig.get_bool "ana.race.different-types" then (others, Access.AS.empty ()) else (Access.AS.empty (), others)
-          in
+          let is_checked = is_block || GobConfig.get_bool "ana.race.different-types" in
           let accesses = function
             | `Lifted accs -> accs
             | `Bot -> Access.AS.empty ()
           in
           (* All nodes of the trie, with a node before its children. *)
           let rec nodes offset (accs, children) =
-            let type_suffix = if is_block then Access.AS.empty () (* all in others *) else find_type_suffix man (g', offset) in
+            let type_suffix = if is_block (* all in others *) || has_no_pointer then Access.AS.empty () else find_type_suffix man (g', offset) in
             (offset, accesses accs, type_suffix) :: List.concat_map (fun (child_key, child_trie) ->
                 nodes (Offset.Unit.add_offset offset (OneOffset.to_offset child_key)) child_trie
               ) (OffsetTrie.ChildMap.bindings children)
           in
           (* Check a node against itself and the overlapping ones before it, which include its ancestors. *)
           let check before ((offset, accs, type_suffix) as node) =
-            let overlapping = List.filter (fun (offset', _, _) -> Access.may_overlap offset' offset) before in
+            let overlapping, separate = List.partition (fun (offset', _, _) -> Access.may_overlap offset' offset) before in
+            (* Accesses that the offsets separate, although the flexible array member of one object may extend to another object of the same type. *)
+            let in_flexible = match g' with
+              | `Var _ -> Access.AS.empty () (* see Access.reached_offsets *)
+              | `Type _ ->
+                List.fold_left (fun acc (offset', accs', _) ->
+                    if Access.in_open_end offset || Access.in_open_end offset' then Access.AS.union acc accs' else acc
+                  ) (Access.AS.empty ()) separate
+            in
+            let others = Access.AS.union others in_flexible in
             let prefix = List.fold_left (fun acc (_, accs', _) -> Access.AS.union acc accs') (Access.AS.empty ()) overlapping in
-            let type_suffix_prefix = List.fold_left (fun acc (_, _, type_suffix') -> Access.AS.union acc type_suffix') checked_others overlapping in
+            let type_suffix_prefix = List.fold_left (fun acc (_, _, type_suffix') -> Access.AS.union acc type_suffix') (if is_checked then others else Access.AS.empty ()) overlapping in
             Access.AS.iter (fun acc ->
-                if Access.AS.exists (Access.may_race acc) assumed_others then
+                if not is_checked && Access.AS.exists (Access.may_race acc) others then
                   Assumptions.add ~loc:(Node acc.node) ~tags:[Category Race] "Accesses through pointers with unknown targets are assumed not to reach memory that is accessed at another type (enable ana.race.different-types to check them)"
               ) accs;
             if not (Access.AS.is_empty accs) || (not (Access.AS.is_empty prefix) && not (Access.AS.is_empty type_suffix)) then (

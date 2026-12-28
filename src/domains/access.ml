@@ -14,7 +14,7 @@ let is_ignorable_comp_name = function
   | "__pthread_mutex_s" | "__pthread_rwlock_arch_t" | "__jmp_buf_tag" | "_pthread_cleanup_buffer" | "__pthread_cleanup_frame" | "__cancel_jmp_buf_tag" | "_IO_FILE" -> true
   | cname when String.starts_with ~prefix:"__anon" cname ->
     begin match Cilfacade.split_anoncomp_name cname with
-      | (true, Some ("__once_flag" | "__pthread_unwind_buf_t" | "__cancel_jmp_buf" | "atomic_t" (* kernel *)), _) -> true (* anonstruct *)
+      | (true, Some ("__once_flag" | "__pthread_unwind_buf_t" | "__cancel_jmp_buf"), _) -> true (* anonstruct *)
       | (false, Some ("pthread_mutexattr_t" | "pthread_condattr_t" | "pthread_barrierattr_t"), _) -> true (* anonunion *)
       | _ -> false
     end
@@ -130,6 +130,22 @@ let is_byte_typsig = function
 
 module TSH = Hashtbl.Make (CilType.Typsig)
 
+(** Whether an object of type [t] contains one of the given type at some offset, or is one. *)
+let contained_types (t: typ): typsig -> bool =
+  let types = TSH.create 10 in
+  let rec visit t =
+    let ts = type_sig t in
+    if not (TSH.mem types ts) then (
+      TSH.replace types ts ();
+      match unrollType t with
+      | TArray (et, _, _) -> visit et
+      | TComp (c, _) -> List.iter (fun f -> visit f.ftype) c.cfields
+      | _ -> ()
+    )
+  in
+  visit t;
+  TSH.mem types
+
 let typeVar  = TSH.create 101
 let typeIncl = TSH.create 101
 let collect_direct_arithmetic = ref false
@@ -234,6 +250,23 @@ struct
   let add_offset ((vt, o): t) o2: t = (vt, Offset.Unit.add_offset o o2)
 end
 
+(** Whether [c] is the structure of the type [atomic_t] in Linux. *)
+let is_atomic_t (c: compinfo) =
+  String.starts_with ~prefix:"__anon" c.cname &&
+  match Cilfacade.split_anoncomp_name c.cname with
+  | (true, Some "atomic_t", _) -> true
+  | _ -> false
+
+(** Whether the start of array [lval], moved by [i] objects of the type that [t] points to, may be in this array. *)
+let stays_in_array op lval i t =
+  let size t = Option.value (PointerArith.size_of t) ~default:Z.one in
+  match Cil.getInteger (Cil.constFold true i), Cil.unrollType t with
+  | Some i, TPtr (target, _) ->
+    let bytes = Z.mul (if op = MinusPI then Z.neg i else i) (size target) in
+    let array = PointerArith.size_of (Cilfacade.typeOfLval lval) in (* none for a flexible array member *)
+    Z.geq bytes Z.zero && GobOption.for_all (Z.lt bytes) array
+  | _, _ -> op <> MinusPI
+
 (* TODO: What is the logic for get_type? *)
 let rec get_type (fb: typ Lazy.t) : exp -> acc_typ = function
   | AddrOf (h,o) | StartOf (h,o) ->
@@ -250,19 +283,22 @@ let rec get_type (fb: typ Lazy.t) : exp -> acc_typ = function
           | Var v -> f (v.vtype)
           | Mem e ->
             begin match get_type fb e with
-              | `Struct (c, o') -> `Struct (c, Offset.Unit.add_offset o' (Offset.Unit.of_cil o)) (* field below casts, e.g. [*(volatile int * )&p->f] *)
-              | `Type _ -> f (Lazy.force fb) (* TODO: type of Mem doesn't have to be the fallback type if offsets present? *)
+              | `Struct (c, o') when not (is_atomic_t c) (* accessed by [atomic_read] in this way *) ->
+                `Struct (c, Offset.Unit.add_offset o' (Offset.Unit.of_cil o)) (* field below casts, e.g. [*(volatile int * )&p->f] *)
+              | _ -> f (Lazy.force fb) (* TODO: type of Mem doesn't have to be the fallback type if offsets present? *)
             end
         end
     end
   | SizeOf _ | SizeOfE _ | SizeOfStr _ | AlignOf _ | AlignOfE _ | AddrOfLabel _  ->
     `Type (uintType) (* TODO: Correct types from typeOf? *)
   | UnOp (_,_,t) -> `Type t
-  | BinOp ((PlusPI | IndexPI | MinusPI),e,_,t) -> (* arithmetic on an array field is taken to stay in it, other arithmetic may leave the field *)
+  | BinOp ((PlusPI | IndexPI | MinusPI) as op, e, i, t) ->
+    (* As in PointerArith, a pointer to an element of an array field is taken to stay in the array, except by a constant that leads out of it,
+       or if it is moved back as a pointer to another type, as in [container_of]. Other arithmetic may leave the field. *)
     let e' = Cil.stripCasts e in
     begin match e', get_type fb e' with
-      | StartOf _, `Struct (c, o) -> `Struct (c, Offset.Unit.add_offset o (`Index ((), `NoOffset)))
-      | BinOp _, (`Struct _ as s) -> s
+      | StartOf lval, `Struct (c, o) when stays_in_array op lval i t -> `Struct (c, Offset.Unit.add_offset o (`Index ((), `NoOffset)))
+      | BinOp _, (`Struct _ as s) when op <> MinusPI || e == e' -> s
       | _, _ -> `Type t
     end
   | BinOp (_,_,_,t) -> `Type t
@@ -483,7 +519,18 @@ let add ~side ~side_empty ?(block=true) e voffs =
       | `Struct (c, o) ->
         let t = TComp (c, []) in
         reached_offsets ~block:false (access_type e) t (Offset.Poly.map_indices (fun () -> PreValueDomain.IndexDomain.top ()) o)
-        |> List.iter (add_distribute_outer ~side ~side_empty (type_sig t)) (* distribute to variables and outer offsets *)
+        |> List.iter (add_distribute_outer ~side ~side_empty (type_sig t)); (* distribute to variables and outer offsets *)
+        begin match e, access_type e with
+          | AddrOf (Mem _, NoOffset), Some acc_t when not (isArithmeticType acc_t) && not (get_bool "ana.race.different-types") ->
+            (* A field that is accessed at another type may have only this type in common with another access. *)
+            let is_field_type = match Offset.Unit.type_of ~base:t o with
+              | field_t -> CilType.Typsig.equal (type_sig field_t) (type_sig acc_t)
+              | exception Offset.Type_of_error _ -> false
+            in
+            if not is_field_type then
+              add_distribute_outer ~side ~side_empty (type_sig acc_t) `NoOffset
+          | _, _ -> ()
+        end
       | `Type t when not !collect_direct_arithmetic && isArithmeticType t ->
         Assumptions.add ~tags:[Category Race] "Accesses of arithmetic types through pointers with unknown targets are ignored in race detection (enable ana.race.direct-arithmetic to check them)"
       | `Type t -> add_distribute_outer ~side ~side_empty (type_sig t) `NoOffset (* distribute to variables and outer offsets *)

@@ -1180,7 +1180,7 @@
             },
             "different-types": {
               "title": "ana.race.different-types",
-              "description": "Check accesses through pointers with unknown targets at different types against each other, because allocated memory has no declared type, and those at character types and void against all variables whose address is taken. If disabled, such accesses are assumed not to reach the same memory, and the assumption is reported where it is used.",
+              "description": "Check accesses through pointers with unknown targets at different types against each other, because allocated memory has no declared type, and against all variables whose address is taken, also if their declared types do not contain the type of the access. If disabled, such accesses are assumed not to reach the same memory, and the assumption is reported where it is used.",
               "type": "boolean",
               "default": false
             },
