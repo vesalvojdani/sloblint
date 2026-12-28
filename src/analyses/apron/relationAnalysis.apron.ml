@@ -352,8 +352,13 @@ struct
         assert_type_bounds ask new_rel x
       ) new_rel (formals @ locals)
     in
-    let local_assigns = List.map (fun x -> (RV.local x, RV.arg x)) formals in
-    RD.assign_var_parallel_with new_rel local_assigns; (* doesn't need to be parallel since arg vars aren't local vars *)
+    let (weak_assigns, strong_assigns) = List.partition (fun (x, _) -> ask.f (Queries.IsMultiple x)) (List.map (fun x -> (x, RV.arg x)) formals) in
+    RD.assign_var_parallel_with new_rel (List.map (Tuple2.map1 RV.local) strong_assigns); (* doesn't need to be parallel since arg vars aren't local vars *)
+    (* A formal which also has an outer copy (from a call down the callstack) keeps the value of that copy as well. *)
+    let new_rel = List.fold_left (fun new_rel (x, arg) ->
+        RD.join new_rel (RD.assign_var new_rel (RV.local x) arg)
+      ) new_rel weak_assigns
+    in
     {st with rel = new_rel}
 
   let return man e f =
