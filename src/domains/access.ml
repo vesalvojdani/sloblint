@@ -341,6 +341,12 @@ let rec may_overlap (o1: Offset.Unit.t) (o2: Offset.Unit.t): bool =
     end
   | _, _ -> true (* one contains the other, or the block is used at different types, whose positions in it are not known *)
 
+(** Whether an offset is in a flexible array member, which may extend to other objects in a block. *)
+let rec in_open_end: Offset.Unit.t -> bool = function
+  | `Field (f, o) -> (Cil.isArrayType f.ftype && PointerArith.has_open_end f.ftype) || in_open_end o
+  | `Index ((), o) -> in_open_end o
+  | `NoOffset -> false
+
 (** Type of the memory accessed through expression [e], if known.
     The access is through [e] as a pointer, usually [&lval]. *)
 let access_type (e: exp): typ option =
@@ -362,6 +368,7 @@ let access_type (e: exp): typ option =
       {!PointerArith.add} gives its bytes in the smallest sub-object around it that contains the access, and the result is all members and elements
       that overlap with these bytes, in a union those of every member.
     + All elements of an array are one memory location, and so are all objects of a block, whose index is left out: [alloc[1].f] is recorded as [alloc.f].
+      If the objects end in a flexible array member, an object after the first one is recorded as the whole block, because this member may extend to it.
     + An access of unknown size (through [void *], e.g. by a library function) may touch everything from its start to the end of the object.
       If [block], other objects of the type may follow, so it may touch every member.
     + An access to a bit-field (no pointer can point to one) covers exactly that bit-field. *)
@@ -413,6 +420,8 @@ let reached_offsets ~(block: bool) (acc_t: typ option) (t: typ) (o: PreValueDoma
     | `Field (f, o), (TComp _ | TVoid _ (* block whose type is not known *)) -> List.map (field f) (members ~width ~indexed:false f.ftype o)
     | `Field _, _ -> [`NoOffset] (* The object is used as one of another type. *)
     | `Index (_, o), TArray (et, _, _) -> List.map index (members ~width ~indexed:true et o)
+    | `Index (i, `Field (f, _)), _ when not indexed && not (PointerArith.is_zero i) && PointerArith.has_open_end (TComp (f.fcomp, [])) ->
+      [`NoOffset] (* The flexible array member of an object before it may extend to here. *)
     | `Index (_, o), _ when not indexed -> members ~width ~indexed:true t o
     | `Index (b, _), _ -> overlapping t (Z.mul eight (first b), Some (Z.mul eight (Z.add (snd (PointerArith.bounds b)) width)))
   in
