@@ -140,7 +140,8 @@ struct
       ) e
 
   (** First bit of the memory that an access of type [t] at offset [o] in an object of type [base] covers, and the bit after its end.
-      This is the whole outermost array if an index is not known, or if it may count objects of another size, after a cast.
+      This is the whole outermost array if an index is not known, or if the rest of the offset does not fit the elements:
+      after a cast, the index may count objects of another size.
       @raise SizeOfError
       @raise LenOfArray if nothing is known. *)
   let rec accessed_bits ~base (o: Offs.t) t =
@@ -153,9 +154,14 @@ struct
         | TArray (elem, _, _) -> elem
         | _ -> base (* p[0] is *p *)
       in
-      let counts_elems = not (Offs.equal o' `NoOffset) || bitsSizeOf t = bitsSizeOf elem in
+      let counts_elems = match o', unrollType elem with
+        | `NoOffset, _ -> bitsSizeOf t = bitsSizeOf elem
+        | `Field (f, _), TComp (c, _) -> CilType.Compinfo.equal f.fcomp c
+        | `Index _, TArray _ -> true
+        | _, _ -> false
+      in
       match ValueDomain.IndexDomain.to_int i, base with
-      | Some i, _ when counts_elems && Offs.is_definite o' -> shift (Z.to_int i * bitsSizeOf elem) (accessed_bits ~base:elem o' t)
+      | Some i, _ when (counts_elems || Z.equal i Z.zero) && Offs.is_definite o' -> shift (Z.to_int i * bitsSizeOf elem) (accessed_bits ~base:elem o' t)
       | _, TArray (_, len, _) when lenOfArray len > 0 -> (0, lenOfArray len * bitsSizeOf elem)
       | _, _ -> raise LenOfArray
 
