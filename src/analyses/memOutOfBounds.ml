@@ -48,7 +48,9 @@ struct
     in
     offs_lt_zero offs, ptr_size_le_offs
 
+  (** Whether [exp] or one of its subexpressions has pointer type. *)
   let rec exp_contains_a_ptr (exp:exp) =
+    isPointerType (typeOf exp) ||
     match exp with
     | Const _
     | SizeOf _
@@ -69,18 +71,21 @@ struct
     | AddrOf lval
     | StartOf lval -> lval_contains_a_ptr lval
 
+  (** Whether [lval] has pointer type, dereferences a pointer, or has an index expression that contains a pointer.
+      An element of an array of pointers, such as [b[1]] for [char *b[2]], has pointer type although [b] does not. *)
   and lval_contains_a_ptr (lval:lval) =
     let (host, offset) = lval in
     let host_contains_a_ptr = function
-      | Var v -> isPointerType v.vtype
+      | Var _ -> false
       | Mem e -> exp_contains_a_ptr e
     in
     let rec offset_contains_a_ptr = function
       | NoOffset -> false
+      | Index (e, o) when Offset.Index.Exp.is_any e -> offset_contains_a_ptr o (* contains a string constant *)
       | Index (e, o) -> exp_contains_a_ptr e || offset_contains_a_ptr o
-      | Field (f, o) -> isPointerType f.ftype || offset_contains_a_ptr o
+      | Field (_, o) -> offset_contains_a_ptr o
     in
-    host_contains_a_ptr host || offset_contains_a_ptr offset
+    isPointerType (typeOfLval lval) || host_contains_a_ptr host || offset_contains_a_ptr offset
 
   let get_addr_size man (addr: Queries.AD.elt) = (* TODO: deduplicate with base (this uses IsAllocVar) *)
     match addr with
@@ -232,6 +237,8 @@ struct
       check_exp_for_oob_access man ~is_implicitly_derefed e1;
       check_exp_for_oob_access man ~is_implicitly_derefed e2;
       check_exp_for_oob_access man ~is_implicitly_derefed e3
+    | StartOf (Mem e, _)
+    | AddrOf (Mem e, _) when isZero (stripCasts e) -> () (* the address of a member at the null pointer, as in offsetof and container_of, accesses nothing *)
     | Lval lval
     | StartOf lval
     | AddrOf lval -> check_lval_for_oob_access man ~is_implicitly_derefed lval (* TODO: StartOf and AddrOf don't actually access, so this does spurious checks (moving over to access events would fix this) *)
