@@ -664,16 +664,14 @@ struct
 
   let is_pointer_arg ((_, e): arg) = isPointerType (Cilfacade.typeOf e)
 
-  (** The arguments [desc] accesses with [kind] (and [deep], if given), in the order of
-      [LibraryDesc.Accesses.find]. The accesses of a specification depend only on the positions of the
-      arguments, so they are found by passing the positions as integer constants. *)
+  (** What [desc] accesses with [kind] (and [deep], if given), in the order of [LibraryDesc.Accesses.find]:
+      the arguments with their positions, and everything else, such as a global or a member of what an
+      argument points to, with the position after the last argument. *)
   let accessed (desc: LibraryDesc.t) ~kind ?deep (args: arg list): arg list =
-    let position = function
-      | Const (CInt (i, _, _)) -> Z.to_int i
-      | _ -> invalid_arg "Region.accessed"
-    in
-    List.filter_map (fun e -> let i = position e in Option.map (fun e -> (i, e)) (arg_at args i))
-      (LibraryDesc.Accesses.find desc.accs ~kind ?deep (List.map (fun (i, _) -> integer i) args))
+    (* a new expression for each argument, so that physical equality finds its position *)
+    let fresh = List.map (fun (i, e) -> (CastE (Internal, Cilfacade.typeOf e, e), (i, e))) args in
+    LibraryDesc.Accesses.find desc.accs ~kind ?deep (List.map fst fresh)
+    |> List.map (fun e -> Option.value (List.assq_opt e fresh) ~default:(List.length args, e))
 
   (* The target type of the argument's own type, casts stripped. *)
   let own_target ((_, e): arg) = pointee (Cilfacade.typeOf (stripCasts e))
