@@ -323,7 +323,12 @@ struct
                 ([`Index (i, `NoOffset)], None) (* The type of a block may not be known. *)
               | Some p, Some size ->
                 (* The pointer has left an object that is not an array, or the access is wider than an element, so it does not have to stay in this array. *)
-                let q = in_elements size (bounds_in t i) p in
+                let elems = match bounds_in t i, array_length t with
+                  | (lo, hi), Some len when Z.gt width Z.zero && Z.equal hi len && not (is_definite i) -> (* The whole access is taken to stay in the array. *)
+                    (lo, Z.max lo (Z.fdiv (Z.sub (Z.mul len size) (Z.add p.hi width)) size))
+                  | elems, _ -> elems
+                in
+                let q = in_elements size elems p in
                 if Z.gt width Z.zero || is_open then
                   let stay', leave' = place ~outermost ~at_end ~indexed t q in
                   (stay @ stay', leave')
