@@ -1069,7 +1069,10 @@ struct
         let v' = VD.cast ~kind:Internal t v in (* cast to the expected type (the abstract type might be something other than t since we don't change addresses upon casts!) *) (* TODO: proper castkind *)
         if M.tracing then M.tracel "cast" "Ptr-Deref: cast %a to %a = %a!" VD.pretty v d_type t VD.pretty v';
         let v' = VD.eval_offset (Queries.to_value_domain_ask (Analyses.ask_of_man man)) v' (convert_offset ~man st ofs) (Some exp) None t in (* handle offset *)
-        v'
+        match Option.map (get_var ~man st) (Addr.to_var_may addr) with
+        | Some (Blob (_, _, zeroinit)) when ZeroInit.may_malloc zeroinit ->
+          VD.bot_to_top (Cilfacade.typeOfLval lv) v' (* unwritten memory from malloc is unknown, but its bottom would disappear in the join *)
+        | _ -> v'
       in
       AD.fold (fun a acc -> VD.join acc (lookup_with_offs a)) p (VD.bot ())
 

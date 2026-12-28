@@ -33,6 +33,8 @@ sig
   val is_mutex_type: typ -> bool
   val bot_value: ?varAttr:attributes -> typ -> t
   val is_bot_value: t -> bool
+  val bot_to_top: typ -> t -> t
+  (** Replace parts of a value of the type that are bottom, because they have not been written, with top. *)
   val init_value: ?bitfield:(int option) -> ?varAttr:attributes -> typ -> t
   val top_value: ?varAttr:attributes -> typ -> t
   val is_top_value: t -> typ -> bool
@@ -246,6 +248,12 @@ struct
     | Mutex -> true
     | Top -> true
     | Bot -> false
+
+  let rec bot_to_top t = function
+    | v when is_bot_value v -> top_value t
+    | Struct s ->
+      Struct (Structs.fold (fun f v acc -> Structs.replace acc f (bot_to_top f.ftype v)) s s)
+    | v -> v
 
   let rec zero_init_value ?(varAttr=[]) (t:typ): t =
     match t with
