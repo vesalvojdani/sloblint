@@ -458,7 +458,17 @@ struct
 
   (* removes all equalities with lval and then tries to make a new one: lval=rval *)
   let assign_eq ask lv rv st =
-    add_eq ask lv rv (remove ask lv st)
+    let st = remove ask lv st in
+    let changes = may_change ask (mkAddrOf lv) in
+    let rv_changes =
+      match stripCasts rv with
+      | Lval rlv -> changes (mkAddrOf rlv) (* If only the address stays the same, then rlv either is lv or keeps its value. *)
+      | rv -> changes rv
+    in
+    if rv_changes || changes (mkAddrOf lv) then
+      st (* e.g. x = a[x], where a[x] is another element afterwards *)
+    else
+      add_eq ask lv rv st
 
   (* Give the set of reachables from argument. *)
   let reachables ~deep (ask: Queries.ask) es =
