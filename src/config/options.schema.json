@@ -1963,7 +1963,7 @@
         },
         "region-offsets": {
           "title": "exp.region-offsets",
-          "description": "Considers offsets for region accesses.",
+          "description": "Has no effect; kept so that existing configurations remain valid.",
           "type": "boolean",
           "default": false
         },

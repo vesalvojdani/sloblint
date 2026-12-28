@@ -1,4 +1,4 @@
-// SKIP PARAM: --set ana.activated[+] region
+// PARAM: --set ana.activated[+] region
 // FIXPOINT
 #include<stdlib.h>
 #include<pthread.h>

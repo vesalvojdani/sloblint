@@ -41,6 +41,14 @@ struct
 
   let assign man lval rval = invalidate_lval (Analyses.ask_of_man man) lval man.local
 
+  let asm man = match man.edge with
+    | MyCFG.ASM (_, outs, _) -> List.fold_left (fun st (_, _, lv) -> invalidate_lval (Analyses.ask_of_man man) lv st) man.local outs
+    | _ -> man.local
+
+  let event man e oman = match e with
+    | Events.Longjmped {lval = Some lv} -> invalidate_lval (Analyses.ask_of_man man) lv man.local
+    | _ -> man.local
+
   let return man exp fundec =
     let rm list acc = List.fold_left (Fun.flip D.remove_var) acc list in
     rm fundec.slocals (rm fundec.sformals man.local)
@@ -173,24 +181,28 @@ struct
         -> PS.fold one_lockstep a xs
       | _ -> xs
     in
-    let matching_exps =
-      Queries.ES.meet
-        (match man.ask (Queries.EqualSet e) with
-         | es when not (Queries.ES.is_top es || Queries.ES.is_empty es)
-           -> Queries.ES.add e es
-         | _ -> Queries.ES.singleton e)
-        (match man.ask (Queries.Regions e) with
-         | ls when not (Queries.LS.is_top ls || Queries.LS.is_empty ls)
-           -> let add_exp x xs =
-                try Queries.ES.add (Mval.Exp.to_cil_exp x) xs
-                with Lattice.BotValue -> xs
-           in begin
-             try Queries.LS.fold add_exp ls (Queries.ES.singleton e)
-             with Lattice.TopValue -> Queries.ES.top () end
-         | _ -> Queries.ES.singleton e)
+    let equal_exps =
+      match man.ask (Queries.EqualSet e) with
+      | es when not (Queries.ES.is_top es || Queries.ES.is_empty es)
+        -> Queries.ES.add e es
+      | _ -> Queries.ES.singleton e
     in
-    Queries.ES.fold do_lockstep matching_exps
-      (Queries.ES.fold do_perel matching_exps (A.empty ()))
+    let region_exps =
+      match man.ask (Queries.Regions e) with
+      | ls when not (Queries.LS.is_top ls || Queries.LS.is_empty ls)
+        -> let add_exp x xs =
+             try Queries.ES.add (Mval.Exp.to_cil_exp x) xs
+             with Lattice.BotValue -> xs
+        in begin
+          try Queries.LS.fold add_exp ls (Queries.ES.singleton e)
+          with Lattice.TopValue -> Queries.ES.top () end
+      | _ -> Queries.ES.singleton e
+    in
+    (* A region name is the root the accessed block hangs off, not the element that contains the accessed
+       location: a lock with the same index protects the access (lockstep), a lock in the root does not
+       match locks of other elements (per-element). *)
+    Queries.ES.fold do_lockstep (Queries.ES.meet equal_exps region_exps)
+      (Queries.ES.fold do_perel equal_exps (A.empty ()))
 
   let access man (a: Queries.access) =
     match a with

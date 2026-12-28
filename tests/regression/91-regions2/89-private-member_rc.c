@@ -1,0 +1,32 @@
+// PARAM: --set ana.activated[+] region --enable exp.region-offsets
+// main shares only the address of x.l, but t_fun gets from there to x, and so to x.g.
+#include <pthread.h>
+#include <stdlib.h>
+#include <stddef.h>
+struct node { int data; };
+struct link { struct link *next; };
+struct S { struct node *g; struct link l; };
+struct link *lp;
+pthread_mutex_t A = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t B = PTHREAD_MUTEX_INITIALIZER;
+void *t_fun(void *arg) {
+  struct S *s = (struct S *)((char *)lp - offsetof(struct S, l));
+  pthread_mutex_lock(&A);
+  s->g->data++; // RACE!
+  pthread_mutex_unlock(&A);
+  return NULL;
+}
+int main() {
+  pthread_t id;
+  struct S x;
+  x.g = malloc(sizeof(struct node));
+  x.g->data = 0;
+  x.l.next = NULL;
+  lp = &x.l;
+  pthread_create(&id, NULL, t_fun, NULL);
+  pthread_mutex_lock(&B);
+  x.g->data++; // RACE!
+  pthread_mutex_unlock(&B);
+  pthread_join(id, NULL);
+  return 0;
+}

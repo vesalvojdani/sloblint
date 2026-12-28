@@ -24,6 +24,29 @@ module ArbitraryLattice = SetDomain.FiniteSet (PrintableChar)
 module HoareArbitrary = HoareDomain.Set_LiftTop (ArbitraryLattice) (struct let topname = "Top" end)
 module HoareArbitrary_NoTop = HoareDomain.Set (ArbitraryLattice)
 
+
+(* [RegionDomain.Names] and [RegionDomain.Part] over the names of two variables: the arbitrary sets are
+   built with their own normalizing [add]. *)
+module RegionNames =
+struct
+  include RegionDomain.Names
+  let ci = Cil.mkCompInfo true "region_s" (fun _ -> [("f", Cil.intType, None, [], Cil.locUnknown); ("g", Cil.intType, None, [], Cil.locUnknown)]) []
+  let x = Cil.makeGlobalVar "region_x" (Cil.TComp (ci, []))
+  let y = Cil.makeGlobalVar "region_y" (Cil.TComp (ci, []))
+  let elts: RegionDomain.Elt.t list =
+    RegionDomain.Names.bullet :: List.concat_map (fun v ->
+        [`Left (v, `NoOffset); `Left (v, `Field (Cil.getCompField ci "f", `NoOffset)); `Left (v, `Field (Cil.getCompField ci "g", `NoOffset))]
+      ) [x; y]
+  let arbitrary () = QCheck.map ~rev:elements of_list (QCheck.list_size (QCheck.Gen.int_bound 3) (QCheck.make ~print:RegionDomain.Elt.show (QCheck.Gen.oneof_list elts)))
+end
+module RegionPart =
+struct
+  include RegionDomain.Part
+  let arbitrary () =
+    QCheck.map ~rev:elements (List.fold_left (fun p c -> add c p) (empty ()))
+      (QCheck.list_size (QCheck.Gen.int_bound 3) (RegionNames.arbitrary ()))
+end
+
 let domains: (module Lattice.S) list = [
   (* (module IntDomainProperties.IntegerSet); (* TODO: top properties error *) *)
   (module IntDomain.Lifted); (* not abstraction of IntegerSet *)
@@ -37,6 +60,8 @@ let domains: (module Lattice.S) list = [
   (module HoareArbitrary_NoTop);
   (module HoareDomain.MapBot[@alert "-deprecated"] (ArbitraryLattice) (HoareArbitrary));
   (module HoareDomain.MapBot[@alert "-deprecated"] (ArbitraryLattice) (HoareArbitrary_NoTop));
+  (module RegionNames);
+  (module RegionPart);
 ]
 
 let nonAssocDomains: (module Lattice.S) list = []
