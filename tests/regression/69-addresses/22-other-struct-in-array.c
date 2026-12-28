@@ -1,5 +1,5 @@
 // PARAM: --enable ana.int.interval --set ana.base.arrays.domain unroll --set ana.base.arrays.unrolling-factor 5
-// Structs that are accessed in objects of another type, and pointers that leave an array at an unknown index.
+// Structs that are accessed in objects of another type, and pointers and accesses at an unknown index of an array in a struct.
 #include <stdlib.h>
 #include <goblint.h>
 
@@ -8,6 +8,7 @@ struct quad { int a; int b; int c; int d; };
 struct mixed { int k; int arr[3]; int z; } m;
 struct outer { int p; struct pair q; int r; } o;
 struct tail { long first; long arr[3]; } *t;
+struct buffer { int before; char bytes[8]; int after; } b = {3, {0}, 4};
 int arr[4];
 
 int main() {
@@ -56,5 +57,12 @@ int main() {
   long *first = (long *)((char *)e - (i + 1) * sizeof(long));
   *first = 1;
   __goblint_check(t->first == 0); // UNKNOWN!
+
+  // an access at an unknown index is taken to stay in its array
+  int j;
+  *(int *)&b.bytes[j] = -1;
+  __goblint_check(b.bytes[5] == 0); // UNKNOWN!
+  __goblint_check(b.before == 3);
+  __goblint_check(b.after == 4);
   return 0;
 }
