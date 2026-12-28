@@ -32,14 +32,14 @@ int main() {
   s.x = 7;
   __goblint_check(*(py - 1) == 7);
 
-  // Byte 1 of u is inside u.i[0]; the index of the element containing it does not make the two pointers different.
+  // Byte 1 of u, reached through both members.
   union U u;
   char *p = (char *)&u.i[0] + 1;
   char *q = u.c + 1;
   int r = 0;
   if (p == q)
     r = 1;
-  __goblint_check(r == 1); // UNKNOWN
+  __goblint_check(r == 1);
 
   return 0;
 }
