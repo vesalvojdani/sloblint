@@ -207,7 +207,8 @@ struct
     then true
     else Queries.LS.exists (lval_may_change_pt a) bls
 
-  let may_change (ask: Queries.ask) (b:exp) (a:exp) : bool =
+  (** @param all_elements If [b] points to an array element, any element may change, e.g. if [b] is an argument of a library function. *)
+  let may_change ?(all_elements=false) (ask: Queries.ask) (b:exp) (a:exp) : bool =
     (*b should be an address of something that changes*)
     let pt e = ask.f (Queries.MayPointTo e) in
     let bad = pt b in
@@ -363,7 +364,9 @@ struct
       else if Queries.AD.is_top bad
       then ((*Messages.warn ~category:Analyzer "No PT-set: switching to types ";*) type_may_change_apt a )
       else Queries.AD.exists (function
-          | Addr (v,o) -> lval_may_change_pt a (v, accessed_offset b (v, o))
+          | Addr (v,o) ->
+            let o = if all_elements then Addr.Offs.top_indices o else o in
+            lval_may_change_pt a (v, accessed_offset b (v, o))
           | _ -> false
         ) bad
     in
@@ -376,8 +379,8 @@ struct
     r
 
   (* Remove elements, that would change if the given lval would change.*)
-  let remove_exp ask (e:exp) (st:D.t) : D.t =
-    D.filter (fun x -> not (may_change ask e x)) st
+  let remove_exp ?all_elements ask (e:exp) (st:D.t) : D.t =
+    D.filter (fun x -> not (may_change ?all_elements ask e x)) st
 
   let remove ask (e:lval) (st:D.t) : D.t =
     remove_exp ask (mkAddrOf e) st
@@ -554,7 +557,7 @@ struct
        It is unknown, why that was necessary. *)
     Queries.AD.fold (fun addr st ->
         match addr with
-        | Queries.AD.Addr.Addr mval -> remove ask (ValueDomain.Mval.to_cil mval) st
+        | Queries.AD.Addr.Addr mval -> remove_exp ~all_elements:true ask (mkAddrOf (ValueDomain.Mval.to_cil mval)) st
         | UnknownPtr -> D.top ()
         | _ -> st
       ) rs st
@@ -563,16 +566,17 @@ struct
     let desc = LF.find f in
     let shallow_args = LibraryDesc.Accesses.find desc.accs ~kind:Write ~deep:false args in
     let deep_args = LibraryDesc.Accesses.find desc.accs ~kind:Write ~deep:true args in
-    let shallow_args =
-      match lval with
-      | Some l -> mkAddrOf l :: shallow_args
-      | None -> shallow_args
-    in
     match D.is_bot man.local with
     | true -> raise Analyses.Deadcode
     | false ->
       let ask = Analyses.ask_of_man man in
-      man.local
+      let st =
+        match lval with
+        | Some l when Queries.AD.is_top (ask.f (MayPointTo (mkAddrOf l))) -> D.top ()
+        | Some l -> remove ask l man.local
+        | None -> man.local
+      in
+      st
       |> remove_reachable ~deep:false ask shallow_args
       |> remove_reachable ~deep:true ask deep_args
 
