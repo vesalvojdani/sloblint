@@ -38,6 +38,19 @@ sig
   val is_top_value: t -> typ -> bool
   val zero_init_value: ?varAttr:attributes -> typ -> t
 
+  val read_unknown: ?at_index:bool -> typ -> t -> bool
+  (** Whether a read with the given type at the address where the value is stored does not give this value converted to the type,
+      because it reads other bytes than those of the value, or gives them another meaning:
+      - an integer that is read at a wider type, so that the bytes after it are read too;
+      - an integer that is read at a narrower type, if the read may not start at its lowest byte: with [at_index], for an address that ends in an index, whose unit is not known, and on big-endian targets;
+      - another integer that is read as [_Bool], for which the conversion does not take the lowest byte;
+      - a number that is read as a floating-point number of another kind, or the other way round;
+      - an address that is read at an integer type of another size than a pointer, except for null at a narrower type, whose bytes are 0. *)
+
+  val read_at: ?at_index:bool -> typ -> t -> t
+  (** [read_at t v] is the value of an lvalue of the type [t] at an address where [v] is stored:
+      unknown if {!read_unknown}[ t v], and otherwise [v] cast to [t]. *)
+
   include ArrayDomain.Null with type t := t
 
   val project: VDQ.t -> int_precision option-> ( attributes * attributes ) option -> t -> t
@@ -577,6 +590,29 @@ struct
   let warn_type op x y =
     Logs.debug "warn_type %s: incomparable abstr. values %a and %a at %a: %a and %a" op pretty_tag x pretty_tag y CilType.Location.pretty !Goblint_tracing.current_loc pretty x pretty y
 
+  let read_unknown ?(at_index=false) t v =
+    match v, unrollType t with
+    | Int i, TInt (IBool, _) when ID.ikind i <> IBool -> true
+    | Int i, (TInt _ | TEnum _ | TPtr _) ->
+      let size = bytesSizeOfInt (ID.ikind i) in
+      let read_size = Cilfacade.bytesSizeOf t in
+      size < read_size || read_size < size && (at_index || not !Cil.little_endian)
+    | Int _, TFloat _ -> true
+    | Float f, TFloat (fkind, _) -> FD.get_fkind f <> fkind
+    | Float _, TVoid _ -> false (* not a read *)
+    | Float _, _ -> true
+    | Address a, (TInt _ | TEnum _) ->
+      let size = Cilfacade.bytesSizeOf voidPtrType in
+      let read_size = Cilfacade.bytesSizeOf t in
+      size < read_size || read_size < size && not (AD.is_null a)
+    | _, _ -> false
+
+  let read_at ?at_index t v =
+    if read_unknown ?at_index t v then
+      top_value t
+    else
+      cast ~kind:Internal t v (* TODO: proper castkind *)
+
   let rec leq x y =
     match (x,y) with
     | (_, Top) -> true
@@ -705,6 +741,14 @@ struct
     | (_, Bot) -> Bot
     | (Top, x) -> x
     | (x, Top) -> x
+    | (Int x, Int y) when ID.ikind x <> ID.ikind y ->
+      (* An allocated block, which has no type of its own, was written at one type and is refined at another. *)
+      let ik = ID.ikind x in
+      if bytesSizeOfInt ik = bytesSizeOfInt (ID.ikind y) && ID.ikind y <> IBool (* a _Bool that is read from another byte than 0 and 1 is not that byte *) then
+        let@ () = GobRef.wrap AnalysisState.executing_speculative_computations true in (* the program does not convert the value *)
+        Int (ID.meet x (ID.cast_to ~kind:Internal ik y))
+      else
+        Int x
     | (Int x, Int y) -> Int (ID.meet x y)
     | (Float x, Float y) -> Float (FD.meet x y)
     | (Int _, Address _) -> meet x (cast ~kind:Internal !GoblintCil.upointType y) (* TODO: proper castkind *)
@@ -959,14 +1003,19 @@ struct
             end
           | `Field (fld, offs) -> begin
               match x with
-              | Union (_, value) ->
+              | Union (active_field, value) ->
                 (match value, Cil.unrollType fld.ftype with
                  (* only return an actual value if we have a type and return actually the exact same type *)
                  | Float f_value, TFloat(fkind, _) when FD.get_fkind f_value = fkind -> Float f_value
                  | Float _, t -> top_value t
                  | _, TFloat(fkind, _)  when not (Cilfacade.isComplexFKind fkind)-> Float (FD.top_of fkind)
                  | _ ->
-                   let x = cast ~kind:Internal fld.ftype value in (* TODO: proper castkind *)
+                   let x =
+                     if UnionDomain.Field.equal active_field (`Lifted fld) then
+                       read_at fld.ftype value (* the member may have been written through a pointer to another type *)
+                     else
+                       cast ~kind:Internal fld.ftype value (* TODO: proper castkind *)
+                   in
                    let l', o' = shift_one_over l o in
                    do_eval_offset x offs l' o')
               | Top -> M.info ~category:Imprecise "Trying to read a field, but the union is unknown"; top ()
