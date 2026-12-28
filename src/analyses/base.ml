@@ -1760,8 +1760,9 @@ struct
       let priv_getg = priv_getg man.global in
       (* Optimization to avoid evaluating integer values when setting them.
           The case when invariant = true requires the old_value to be sound for the meet.
-          Allocated blocks are representend by Blobs with additional information, so they need to be looked-up. *)
-      let old_value = if not invariant && Cil.isIntegralType x.vtype && not (man.ask (IsAllocVar x)) && offs = `NoOffset then begin
+          Allocated blocks are representend by Blobs with additional information, so they need to be looked-up.
+          A weak update joins the old value. *)
+      let old_value = if not invariant && Cil.isIntegralType x.vtype && not (man.ask (IsAllocVar x)) && offs = `NoOffset && not (WeakUpdates.mem x st.weak) then begin
           VD.bot_value ~varAttr:x.vattr lval_type
         end else
           Priv.read_global ask priv_getg st x
