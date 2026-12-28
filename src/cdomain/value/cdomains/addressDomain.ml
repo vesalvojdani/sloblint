@@ -155,10 +155,18 @@ struct
     (* Offset module for representative without abstract values for index offsets, i.e. with unit index offsets.
        Reason: The offset in the representative (used for buckets) should not depend on the integer domains,
        since different integer domains may be active at different program points. *)
-    include AddressPrintable (Mval_outer.Unit)
+    include AddressBase (Printable.Prod (Mval_outer.Unit) (Printable.Z))
+
+    (* An allocated block has the type that a pointer to it was cast to, and the first index counts objects of this type.
+       So addresses with such an index are only joined if they have the same type. *)
+    let index_type t = Z.of_int (match Cil.unrollType t with
+        | TComp (c, _) -> c.ckey
+        | TVoid _ | TInt _ | TPtr _ as t -> - Cilfacade.bytesSizeOf t
+        | _ -> 0)
 
     let of_elt (x: elt): t = match x with
-      | Addr (v, o) -> Addr (v, Offset.Unit.of_offs o) (* addrs grouped by var and part of offset *)
+      | Addr (v, (`Index _ as o)) -> Addr ((v, Offset.Unit.of_offs o), index_type v.vtype)
+      | Addr (v, o) -> Addr ((v, Offset.Unit.of_offs o), Z.zero) (* addrs grouped by var and part of offset *)
       | StrPtr s -> StrPtr (SD.repr s)
       | NullPtr -> NullPtr
       | UnknownPtr -> UnknownPtr
