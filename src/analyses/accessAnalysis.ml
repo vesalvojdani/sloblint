@@ -101,7 +101,7 @@ struct
       man.local
 
   let enter man lv fexp f args : (D.t * D.t) list =
-    access_one_top man Read false fexp;
+    (* fexp is read by the ReadExps event of tf_proc, also for special *)
     List.iter (access_one_top man Read false) args;
     [(man.local,man.local)]
 
@@ -142,6 +142,9 @@ struct
         ) ad (G.empty ())
       in
       man.sideg man.node events
+    | Events.ReadExps exps ->
+      List.iter (access_one_top man Read false) exps;
+      man.local
     | _ ->
       man.local
 end

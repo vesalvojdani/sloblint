@@ -272,6 +272,8 @@ struct
 
 
   let rec tf_proc var edge prev_node lv e args getl sidel demandl getg sideg d =
+    (* The state after ReadExps is ignored: reads do not change it, and ARG would have no edge from the state before. *)
+    let read_exps man exps = ignore (S.event man (Events.ReadExps exps) man) in
     let tf_special_call man f =
       let once once_control init_routine =
         (* Executes leave event for new local state d if it is not bottom *)
@@ -308,6 +310,9 @@ struct
            Allows deactivating base. *)
         [v]
       | _ ->
+        (* Must read e independently of the functions it evaluates to:
+           protection-based privatization may publish the function pointer only once it is known to be read here. *)
+        read_exps man [e];
         (* Depends on base for query. *)
         let ad = man.ask (Queries.EvalFunvar e) in
         Queries.AD.to_var_may ad (* TODO: don't convert, handle UnknownPtr below *)
@@ -348,6 +353,7 @@ struct
     if [] = funs && not (S.D.is_bot man.local) then begin
       M.msg_final Warning ~category:Unsound ~tags:[Category Call] "No suitable function to call";
       M.warn ~category:Unsound ~tags:[Category Call] "No suitable function to be called at call site. Continuing with state before call.";
+      read_exps man args; (* no enter or special to read them *)
       d (* because LevelSliceLifter *)
     end else
       common_joins man funs !r !spawns
