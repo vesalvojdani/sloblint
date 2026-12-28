@@ -1,4 +1,5 @@
   $ goblint --set ana.base.privatization protection --enable witness.yaml.enabled --set ana.activated[+] mutexGhosts --set witness.yaml.entry-types[+] ghost_instrumentation --set witness.yaml.invariant-types[*] flow_insensitive_invariant --set witness.yaml.format-version 2.1-goblint 69-ghost-ptr-protection.c
+  [Info][Assumption] Threads that read the address of x without synchronization are assumed to see earlier writes to it (69-ghost-ptr-protection.c:14:3-14:9)
   [Success][Assert] Assertion "*p != 0" will succeed (69-ghost-ptr-protection.c:26:3-26:27)
   [Info][Deadcode] Logical lines of code (LLoC) summary:
     live: 15
@@ -19,6 +20,7 @@
     vulnerable: 0
     unsafe: 1
     total memory locations: 3
+  [Info][Assumption] Threads that read the address of x without synchronization are assumed to see earlier writes to it
 
 Should not contain unsound flow-insensitive invariant m2_locked || (p == & g && *p == 0):
 
@@ -112,6 +114,7 @@ Should not contain unsound flow-insensitive invariant m2_locked || (p == & g && 
 Same with vojdani.
 
   $ goblint --set ana.base.privatization vojdani --enable witness.yaml.enabled --set ana.activated[+] mutexGhosts --set witness.yaml.entry-types[+] ghost_instrumentation --set witness.yaml.invariant-types[*] flow_insensitive_invariant --set witness.yaml.format-version 2.1-goblint 69-ghost-ptr-protection.c
+  [Info][Assumption] Threads that read the address of x without synchronization are assumed to see earlier writes to it (69-ghost-ptr-protection.c:14:3-14:9)
   [Success][Assert] Assertion "*p != 0" will succeed (69-ghost-ptr-protection.c:26:3-26:27)
   [Info][Deadcode] Logical lines of code (LLoC) summary:
     live: 15
@@ -132,6 +135,7 @@ Same with vojdani.
     vulnerable: 0
     unsafe: 1
     total memory locations: 3
+  [Info][Assumption] Threads that read the address of x without synchronization are assumed to see earlier writes to it
 
 Should not contain unsound flow-insensitive invariant m2_locked || (p == & g && *p == 0):
 

@@ -23,7 +23,10 @@
   [Info][Imprecise] INVALIDATING ALL GLOBALS! (92-distribute-fields-type-deep.c:44:3-44:17)
   [Error][Imprecise][Unsound] Function definition missing for getS (92-distribute-fields-type-deep.c:36:3-36:20)
   [Error][Imprecise][Unsound] Function definition missing for getU (92-distribute-fields-type-deep.c:44:3-44:17)
+  [Info][Assumption] Write through an unknown pointer is assumed to change no variable or heap memory of the program (92-distribute-fields-type-deep.c:36:3-36:20)
+  [Info][Assumption] Write through an unknown pointer is assumed to change no variable or heap memory of the program (92-distribute-fields-type-deep.c:44:3-44:17)
   [Error][Imprecise][Unsound] Function definition missing
+  [Info][Assumption] Write through an unknown pointer is assumed to change no variable or heap memory of the program
 
   $ goblint --enable warn.deterministic --enable allglobs --enable dbg.full-output 92-distribute-fields-type-deep.c > full-output.txt 2>&1
 

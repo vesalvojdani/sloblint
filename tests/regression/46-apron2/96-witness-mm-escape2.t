@@ -5,6 +5,8 @@
     flow-insensitive invariants: 0
     loop transition invariants: 0
     total generation entries: 1
+  [Info][Assumption] Threads that read the address of g without synchronization are assumed to see earlier writes to it (96-witness-mm-escape2.c:19:5-19:11)
+  [Info][Assumption] Threads that read the address of g without synchronization are assumed to see earlier writes to it
 
   $ goblint --disable ana.dead-code.lines --disable warn.race --enable warn.deterministic --disable warn.behavior --set witness.yaml.invariant-types '["location_invariant"]' --set ana.activated[+] apron --set ana.path_sens[+] threadflag --set ana.relation.privatization mutex-meet-tid-cluster12 --set witness.yaml.validate 96-witness-mm-escape2.yml 96-witness-mm-escape2.c
   [Info][Witness] witness validation summary:
@@ -20,3 +22,5 @@
   [Success][Witness] invariant confirmed: -128 <= g (96-witness-mm-escape2.c:22:1)
   [Success][Witness] invariant confirmed: g != 0 (96-witness-mm-escape2.c:22:1)
   [Success][Witness] invariant confirmed: g <= 127 (96-witness-mm-escape2.c:22:1)
+  [Info][Assumption] Threads that read the address of g without synchronization are assumed to see earlier writes to it (96-witness-mm-escape2.c:19:5-19:11)
+  [Info][Assumption] Threads that read the address of g without synchronization are assumed to see earlier writes to it

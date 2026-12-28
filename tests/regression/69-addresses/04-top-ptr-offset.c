@@ -1,3 +1,4 @@
+// PARAM: --disable warn.assumption
 #include <stdlib.h>
 #include <goblint.h>
 
