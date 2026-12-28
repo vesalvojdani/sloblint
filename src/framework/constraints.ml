@@ -120,6 +120,16 @@ struct
     | [x]   -> x
     | x::xs -> D.join x (bigsqcup xs)
 
+  (** Assign an unknown value to [lval] in state [d]. *)
+  let assign_unknown man d lval =
+    let rec man' =
+      { man with
+        ask = (fun (type a) (q: a Queries.t) -> S.query man' q)
+      ; local = d
+      }
+    in
+    S.assign man' lval MyCFG.unknown_exp
+
   let thread_spawns man d spawns =
     if List.is_empty spawns then
       d
@@ -139,17 +149,9 @@ struct
           }
         in
         let d = S.threadspawn man' ~multiple lval f args fman in
-        Option.map_default (fun lval ->
-            (* [threadspawn] has processed [EnterMultiThreaded], so this is an
-               ordinary creator assignment in multithreaded mode. *)
-            let rec assign_man =
-              { man' with
-                ask = (fun (type a) (q: a Queries.t) -> S.query assign_man q);
-                local = d;
-              }
-            in
-            S.assign assign_man lval MyCFG.unknown_exp
-          ) d result_lval
+        (* [threadspawn] has processed [EnterMultiThreaded], so this is an
+           ordinary creator assignment in multithreaded mode. *)
+        Option.map_default (assign_unknown man' d) d result_lval
       in
       bigsqcup (List.map one_spawn spawns)
 
@@ -292,7 +294,8 @@ struct
           tf_proc var edge prev_node None init_routine [] getl sidel demandl getg sideg d'
         in
         let later_call = S.event man (Events.EnterOnce { once_control;  ran = true }) man in
-        D.join (leave_once first_call) (leave_once later_call)
+        let d = D.join (leave_once first_call) (leave_once later_call) in
+        Option.map_default (assign_unknown man d) d lv
       in
       let is_once = LibraryFunctions.find ~nowarn:true f in
       (* If the prototpye for a library function is wrong, this will throw an exception. Such exceptions are usually unrelated to pthread_once, it is just that the call to `is_once.special` raises here *)
