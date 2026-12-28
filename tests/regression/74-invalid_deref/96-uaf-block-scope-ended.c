@@ -19,5 +19,9 @@ int main(void) {
   }
   printf("%d\n", *p); // WARN (assumption: x's block has not ended, but it has)
   printf("%d\n", *q); // NOWARN (y is not block-scoped)
+  int *u;
+  for (int i = 0; i < 2; i++)
+    u = &i;
+  printf("%d\n", *u); // WARN (the target may also be unknown, because the loop may not be entered)
   return 0;
 }
