@@ -17,18 +17,10 @@ struct
   struct
     include PartitionDomain.ExpPartitions
 
-    (* TODO: Should string constants not be added to D in the first place, rather than filtering them for witness invariants? *)
-    let rec is_str_constant = function
-      | Const (CStr _ | CWStr _) -> true
-      | CastE (_, _, e) -> is_str_constant e
-      | _ -> false
-
     let invariant ~scope ss =
       fold (fun s a ->
-          if B.mem MyCFG.unknown_exp s then
-            a
-          else (
-            let s' = B.filter (fun x -> InvariantCil.exp_is_suitable ~scope x && not (is_str_constant x)) s in
+          (
+            let s' = B.filter (InvariantCil.exp_is_suitable ~scope) s in
             if B.cardinal s' >= 2 then (
               (* instead of returning quadratically many pairwise equalities from a cluster,
                  output linear number of equalities with just one expression *)
@@ -98,8 +90,9 @@ struct
     | Question _
     | Real _
     | Imag _
-    | AddrOfLabel _ -> false
-    | Const _ -> not (CilType.Exp.equal x MyCFG.unknown_exp) (* two unknown values are not necessarily equal *)
+    | AddrOfLabel _
+    | Const (CStr _ | CWStr _) -> false (* equal strings may have different addresses; MyCFG.unknown_exp is a string, too *)
+    | Const _ -> true
     | AddrOf  (Var v2,_)
     | StartOf (Var v2,_)
     | Lval    (Var v2,_) -> true
@@ -128,313 +121,129 @@ struct
     let e1, e2 = Cilfacade.remove_binop_pointer_conversions e1 e2 in
     let e1 = normalize_exp e1 in
     let e2 = normalize_exp e2 in
-    if exp_equal e1 e2 then true else
+    if exp_equal e1 e2 then not (Cilfacade.reads_volatile_or_atomic e1) else
       match D.find_class e1 s with
       | Some ss when D.B.mem e2 ss -> true
       | _ -> false
 
-  (* kill predicate for must-equality kind of analyses*)
-  (* TODO: why unused? how different from below? *)
-  let may_change_t (b:exp) (a:exp) : bool =
-    let rec type_may_change_t a bt =
-      let rec may_change_t_offset o =
-        match o with
-        | NoOffset -> false
-        | Index (e,o) -> type_may_change_t e bt || may_change_t_offset o
-        | Field (_,o) -> may_change_t_offset o
+  (** Whether the evaluation of [e] reads a volatile or atomic object, or memory that other threads can access.
+      Then the value of [e] may change without a write by the current thread. *)
+  let is_shared (ask: Queries.ask) e =
+    let is_shared_var v = BaseUtil.is_global ask v || ask.f (IsMultiple v) in
+    Cilfacade.exists_read (fun lval ->
+        Cilfacade.is_volatile_or_atomic lval ||
+        match lval with
+        | Var v, _ -> is_shared_var v
+        | Mem p, _ ->
+          let ad = ask.f (MayPointTo p) in
+          AD.is_empty ad || AD.is_top ad || List.exists is_shared_var (AD.to_var_may ad)
+      ) e
+
+  (** First bit of the memory that an access of type [t] at offset [o] in an object of type [base] covers, and the bit after its end.
+      This is the whole outermost array if an index is not known, or if it may count objects of another size, after a cast.
+      @raise SizeOfError
+      @raise LenOfArray if nothing is known. *)
+  let rec accessed_bits ~base (o: Offs.t) t =
+    let shift start (first, stop) = (start + first, start + stop) in
+    match unrollType base, o with
+    | _, `NoOffset -> (0, bitsSizeOf t)
+    | _, `Field (f, o) -> shift (Cilfacade.fieldBitsOffsetOnly f) (accessed_bits ~base:f.ftype o t)
+    | base, `Index (i, o') ->
+      let elem = match base with
+        | TArray (elem, _, _) -> elem
+        | _ -> base (* p[0] is *p *)
       in
-      let at = Cilfacade.typeOf a in
-      (isIntegralType at && isIntegralType bt) || (typ_equal at bt) ||
-      match a with
-      | Const _
-      | SizeOf _
-      | SizeOfE _
-      | SizeOfStr _
-      | AlignOf _
-      | AlignOfE _
-      | AddrOfLabel _ -> false (* TODO: some may contain exps? *)
-      | UnOp (_,e,_)
-      | Real e
-      | Imag e -> type_may_change_t e bt
-      | BinOp (_,e1,e2,_) -> type_may_change_t e1 bt || type_may_change_t e2 bt
-      | Lval (Var _,o)
-      | AddrOf (Var _,o)
-      | StartOf (Var _,o) -> may_change_t_offset o
-      | Lval (Mem e,o)
-      | AddrOf (Mem e,o)
-      | StartOf (Mem e,o) -> may_change_t_offset o || type_may_change_t e bt
-      | CastE (_,t,e) -> type_may_change_t e bt
-      | Question (b, t, f, _) -> type_may_change_t b bt || type_may_change_t t bt || type_may_change_t f bt
+      let counts_elems = not (Offs.equal o' `NoOffset) || bitsSizeOf t = bitsSizeOf elem in
+      match ValueDomain.IndexDomain.to_int i, base with
+      | Some i, _ when counts_elems && Offs.is_definite o' -> shift (Z.to_int i * bitsSizeOf elem) (accessed_bits ~base:elem o' t)
+      | _, TArray (_, len, _) when lenOfArray len > 0 -> (0, lenOfArray len * bitsSizeOf elem)
+      | _, _ -> raise LenOfArray
+
+  (** Whether the value of an expression may change if the memory at the addresses [written] is written,
+      i.e. whether its evaluation reads a byte that is written.
+      An object of type [t] is written, or any part of the variables if [t] is not given. *)
+  let may_change_by (ask: Queries.ask) ?t written =
+    let anywhere = AD.is_top written in
+    let written = AD.to_mval written in
+    let may_write v =
+      anywhere && (v.vglob || v.vaddrof) (* no pointer points to other variables *)
+      || List.exists (fun (v', _) -> CilType.Varinfo.equal v v') written
     in
-    let bt =  unrollTypeDeep (Cilfacade.typeOf b) in
-    type_may_change_t a bt
-
-  (* TODO: why unused? how different from below? *)
-  let may_change_pt ask (b:exp) (a:exp) : bool =
-    let pt e = ask (Queries.MayPointTo e) in
-    let rec lval_may_change_pt a bl : bool =
-      let rec may_change_pt_offset o =
-        match o with
-        | NoOffset -> false
-        | Index (e,o) -> lval_may_change_pt e bl || may_change_pt_offset o
-        | Field (_,o) -> may_change_pt_offset o
-      in
-      let als = pt a in
-      Queries.LS.is_top als || Queries.LS.mem (dummyFunDec.svar, `NoOffset) als || Queries.LS.mem bl als ||
-      match a with
-      | Const _
-      | SizeOf _
-      | SizeOfE _
-      | SizeOfStr _
-      | AlignOf _
-      | AlignOfE _
-      | AddrOfLabel _ -> false (* TODO: some may contain exps? *)
-      | UnOp (_,e,_)
-      | Real e
-      | Imag e -> lval_may_change_pt e bl
-      | BinOp (_,e1,e2,_) -> lval_may_change_pt e1 bl || lval_may_change_pt e2 bl
-      | Lval (Var _,o)
-      | AddrOf (Var _,o)
-      | StartOf (Var _,o) -> may_change_pt_offset o
-      | Lval (Mem e,o)
-      | AddrOf (Mem e,o)
-      | StartOf (Mem e,o) -> may_change_pt_offset o || lval_may_change_pt e bl
-      | CastE (_,t,e) -> lval_may_change_pt e bl
-      | Question (b, t, f, _) -> lval_may_change_pt t bl || lval_may_change_pt t bl || lval_may_change_pt f bl
+    let may_overlap lval (v, o) (v', o') =
+      CilType.Varinfo.equal v v' &&
+      match t with
+      | None -> true
+      | Some t ->
+        match accessed_bits ~base:v.vtype o (Cilfacade.typeOfLval lval), accessed_bits ~base:v.vtype o' t with
+        | (first, stop), (first', stop') -> first < stop' && first' < stop
+        | exception (SizeOfError _ | LenOfArray | Cilfacade.TypeOfError _ | Z.Overflow) -> true
     in
-    let bls = pt b in
-    if Queries.LS.is_top bls
-    then true
-    else Queries.LS.exists (lval_may_change_pt a) bls
+    Cilfacade.exists_read (function
+        | (Var v, _) when not (may_write v) -> false
+        | _ when anywhere -> true
+        | lval ->
+          let read = ask.f (MayPointTo (mkAddrOf lval)) in
+          AD.is_top read || AD.is_empty read ||
+          List.exists (fun r -> List.exists (may_overlap lval r) written) (AD.to_mval read)
+      )
 
-  let may_change (ask: Queries.ask) (b:exp) (a:exp) : bool =
-    (*b should be an address of something that changes*)
-    let pt e = ask.f (Queries.MayPointTo e) in
-    let bad = pt b in
-    let bt =
-      match unrollTypeDeep (Cilfacade.typeOf b) with
-      | TPtr (t,_) -> t
-      | exception Cilfacade.TypeOfError _
-      | _ -> voidType
-    in (* type of thing that changed: typeof( *b ) *)
-    let rec type_may_change_apt a =
-      (* With abstract points-to (like in type invariants in accesses).
-         Here we implement it in part --- minimum to protect local integers. *)
-      match a, b with
-      | Lval (Var _,NoOffset), AddrOf (Mem(Lval _),Field(_, _)) ->
-        (* lval *.field changes -> local var stays the same *)
-        false
-      (*         | dr, Lval (Var lv,NoOffset) when (isIntegralType (Cilfacade.typeOf dr)) && (isPointerType (lv.vtype)) && not (isIntegralType (Cilfacade.typeOfLval (Mem (Lval (Var lv,NoOffset)),NoOffset))) ->
-                  (* lval *x changes -> local var stays the same *)
-                  false*)
-      | _ ->
-        type_may_change_t false a
-    and type_may_change_t deref a =
-      let rec may_change_t_offset o =
-        match o with
-        | NoOffset -> false
-        | Index (e,o) -> type_may_change_apt e || may_change_t_offset o
-        | Field (_,o) -> may_change_t_offset o
-      in
-      let at =
-        match unrollTypeDeep (Cilfacade.typeOf a) with
-        | TPtr (t,a) -> t
-        | at -> at
-      in
-      bt = voidType || (isIntegralType at && isIntegralType bt) || (deref && typ_equal (TPtr (at,[]) ) bt) || typ_equal at bt ||
-      match a with
-      | Const _
-      | SizeOf _
-      | SizeOfE _
-      | SizeOfStr _
-      | AlignOf _
-      | AlignOfE _
-      | AddrOfLabel _ -> false (* TODO: some may contain exps? *)
-      | UnOp (_,e,_)
-      | Real e
-      | Imag e -> type_may_change_t deref e
-      | BinOp (_,e1,e2,_) -> type_may_change_t deref e1 || type_may_change_t deref e2
-      | Lval (Var _,o)
-      | AddrOf (Var _,o)
-      | StartOf (Var _,o) -> may_change_t_offset o
-      | Lval (Mem e,o)    -> may_change_t_offset o || type_may_change_t true e
-      | AddrOf (Mem e,o)  -> may_change_t_offset o || type_may_change_t false e
-      | StartOf (Mem e,o) -> may_change_t_offset o || type_may_change_t false e
-      | CastE (_,t,e) -> type_may_change_t deref e
-      | Question (b, t, f, _) -> type_may_change_t deref b || type_may_change_t deref t || type_may_change_t deref f
+  (** Whether the value of an expression may change by an assignment to [lval]. *)
+  let may_change ask lval =
+    may_change_by ask ~t:(Cilfacade.typeOfLval lval) (ask.f (MayPointTo (mkAddrOf lval)))
 
-    and lval_may_change_pt a bl : bool =
-      let rec may_change_pt_offset o =
-        match o with
-        | NoOffset -> false
-        | Index (e,o) -> lval_may_change_pt e bl || may_change_pt_offset o
-        | Field (_,o) -> may_change_pt_offset o
-      in
-      let rec addrOfExp e =
-        match e with
-        | Lval    (Var v,o) -> Some (AddrOf (Var v,o))
-        | AddrOf  (Var _,_) -> None
-        | StartOf (Var _,_) -> None
-        | Lval    (Mem e,o) -> Some (AddrOf (Mem e, o))
-        | AddrOf  (Mem e,o) -> (match addrOfExp e with Some e -> Some (AddrOf (Mem e, o)) | x -> x)
-        | StartOf (Mem e,o) -> (match addrOfExp e with Some e -> Some (AddrOf (Mem e, o)) | x -> x)
-        | CastE   (_,t,e) -> addrOfExp e
-        | _ -> None
-      in
-      let lval_is_not_disjoint (v,o) aad =
-        let rec oleq o s =
-          match o, s with
-          | `NoOffset, _ -> true
-          | `Field (f1,o), `Field (f2,s) when CilType.Fieldinfo.equal f1 f2 -> oleq o s
-          | `Index (i1,o), `Index (i2,s) when exp_equal i1 i2     -> oleq o s
-          | _ -> false
-        in
-        if Queries.AD.is_top aad
-        then false
-        else Queries.AD.exists (function
-            | Addr (u,s) -> CilType.Varinfo.equal v u && oleq o (Addr.Offs.to_exp s) (* TODO: avoid conversion? *)
-            | _ -> false
-          ) aad
-      in
-      let (aad, test) =
-        match addrOfExp a with
-        | None -> (Queries.AD.bot (), false)
-        | Some e ->
-          let aad = pt e in
-          (aad, lval_is_not_disjoint bl aad)
-      in
-      if Queries.AD.is_top aad
-      then type_may_change_apt a
-      else test ||
-           match a with
-           | Const _
-           | SizeOf _
-           | SizeOfE _
-           | SizeOfStr _
-           | AlignOf _
-           | AlignOfE _
-           | AddrOfLabel _ -> false (* TODO: some may contain exps? *)
-           | UnOp (_,e,_)
-           | Real e
-           | Imag e -> lval_may_change_pt e bl
-           | BinOp (_,e1,e2,_) -> lval_may_change_pt e1 bl || lval_may_change_pt e2 bl
-           | Lval (Var _,o)
-           | AddrOf (Var _,o)
-           | StartOf (Var _,o) -> may_change_pt_offset o
-           | Lval (Mem e,o)
-           | AddrOf (Mem e,o)
-           | StartOf (Mem e,o) -> may_change_pt_offset o || lval_may_change_pt e bl
-           | CastE (_,t,e) -> lval_may_change_pt e bl
-           | Question (b, t, f, _) -> lval_may_change_pt b bl || lval_may_change_pt t bl || lval_may_change_pt f bl
+  (** Whether the value of an expression may change by a call of the library function [f] with result [lval].
+      The function may write any part of the variables that its arguments point to, and all memory if it is unknown. *)
+  let may_change_by_call (ask: Queries.ask) lval f args =
+    let desc = LF.find f in
+    let written ~deep q =
+      LibraryDesc.Accesses.find desc.accs ~kind:Write ~deep args
+      |> List.fold_left (fun ad e -> AD.join (ask.f (q e)) ad) (AD.empty ())
     in
-    let r =
-      if Cil.isConstant b || Cil.isConstant a then false
-      else if Queries.AD.is_top bad
-      then ((*Messages.warn ~category:Analyzer "No PT-set: switching to types ";*) type_may_change_apt a )
-      else Queries.AD.exists (function
-          | Addr (v,o) -> lval_may_change_pt a (v, Addr.Offs.to_exp o) (* TODO: avoid conversion? *)
-          | _ -> false
-        ) bad
+    let written =
+      if List.mem LibraryDesc.InvalidateGlobals desc.attrs then
+        AD.top () (* also what globals point to *)
+      else
+        AD.join (written ~deep:false (fun e -> MayPointTo e)) (written ~deep:true (fun e -> ReachableFrom e))
     in
-    (*    if r
-          then (Messages.warn ~category:Analyzer ~msg:("Kill " ^sprint 80 (Exp.pretty () a)^" because of "^sprint 80 (Exp.pretty () b)) (); r)
-          else (Messages.warn ~category:Analyzer ~msg:("Keep " ^sprint 80 (Exp.pretty () a)^" because of "^sprint 80 (Exp.pretty () b)) (); r)
-          Messages.warn ~category:Analyzer ~msg:(sprint 80 (Exp.pretty () b) ^" changed lvalues: "^sprint 80 (Queries.LS.pretty () bls)) ();
-    *)
-    if M.tracing then M.tracel "var_eq" "may_change %a %a = %B" CilType.Exp.pretty b CilType.Exp.pretty a r;
-    r
+    let by_args = may_change_by ask written in
+    let by_result = Option.map (may_change ask) lval in
+    fun e -> by_args e || GobOption.exists (fun changed -> changed e) by_result
 
-  (* Remove elements, that would change if the given lval would change.*)
-  let remove_exp ask (e:exp) (st:D.t) : D.t =
-    D.filter (fun x -> not (may_change ask e x)) st
+  (** Whether [e] contains a formal parameter or a local variable of [f], also if it only takes its address.
+      Every activation of [f] has its own. *)
+  let has_own_var (f: fundec) e =
+    List.exists (fun v -> Basetype.CilExp.occurs v e) (f.sformals @ f.slocals)
 
-  let remove ask (e:lval) (st:D.t) : D.t =
-    remove_exp ask (mkAddrOf e) st
-    (*
-    let not_in v xs = not (Exp.contains_var v xs) in
-    let remove_simple (v,offs) st =
-      D.filter (not_in v) st
-    in
-    match ask (Queries.MayPointTo (mkAddrOf e)) with
-      | rv when not (Queries.LS.is_top rv) ->
-          Queries.LS.fold remove_simple rv st
-      | _ -> D.top ()
-    *)
-
-  let rec is_global_var (ask: Queries.ask) x =
-    match x with
-    | SizeOf _
-    | SizeOfE _
-    | SizeOfStr _
-    | AlignOf _
-    | AlignOfE _
-    | UnOp _
-    | BinOp _
-    | Question _
-    | AddrOfLabel _
-    | Real _
-    | Imag _ -> None
-    | Const _ -> Some false
-    | Lval (Var v,_) ->
-      Some (v.vglob || (ask.f (Queries.IsMultiple v) || BaseUtil.is_global ask v))
-    | Lval (Mem e, _) ->
-      begin match ask.f (Queries.MayPointTo e) with
-        | ad when not (Queries.AD.is_top ad) ->
-          Some (Queries.AD.exists (function
-              | Addr (v,_) -> is_global_var ask (Lval (var v)) = Some true
-              | _ -> false
-            ) ad)
-        | _ -> Some true
-      end
-    | CastE (_,t,e) -> is_global_var ask e
-    | AddrOf (Var v,_) -> Some (ask.f (Queries.IsMultiple v)) (* Taking an address of a global is fine*)
-    | AddrOf lv -> Some false (* TODO: sound?! *)
-    | StartOf (Var v,_) ->  Some (ask.f (Queries.IsMultiple v)) (* Taking an address of a global is fine*)
-    | StartOf lv -> Some false (* TODO: sound?! *)
+  let remove ask lval st =
+    let changed = may_change ask lval in
+    D.filter (fun e -> not (changed e)) st
 
   (* Set given lval equal to the result of given expression. On doubt do nothing. *)
   let add_eq ask (lv:lval) (rv:Exp.t) st =
     let rv = normalize_exp rv in
     let lvt = unrollType @@ Cilfacade.typeOfLval lv in
-    if M.tracing then (
-      M.tracel "var_eq" "add_eq is_global_var %a = %B" d_plainlval lv (is_global_var ask (Lval lv) = Some false);
-      M.tracel "var_eq" "add_eq interesting %a = %B" d_plainexp rv (interesting rv);
-      M.tracel "var_eq" "add_eq is_global_var %a = %B" d_plainexp rv (is_global_var ask rv = Some false);
-      M.tracel "var_eq" "add_eq type %a = %B" d_plainlval lv (isIntegralType lvt || isPointerType lvt);
-    );
-    if is_global_var ask (Lval lv) = Some false
-    && interesting rv
-    && is_global_var ask rv = Some false
+    if interesting rv
     && (isIntegralType lvt || isPointerType lvt)
+    && not (is_shared ask (Lval lv))
+    && not (is_shared ask rv)
     then D.add_eq (rv,Lval lv) st
     else st
-  (*    in
-        match rv with
-        | Lval rlval -> begin
-            match ask (Queries.MayPointTo (mkAddrOf rlval)) with
-              | rv when not (Queries.LS.is_top rv) && Queries.LS.cardinal rv = 1 ->
-                  let rv = Mval.Exp.to_cil_exp (Queries.LS.choose rv) in
-                  if is_local lv && Exp.is_global_var rv = Some false
-                  then D.add_eq (rv,Lval lv) st
-                  else st
-              | _ -> st
-            end
-        | _ -> st
-  *)
 
   (* removes all equalities with lval and then tries to make a new one: lval=rval *)
   let assign_eq ask lv rv st =
-    add_eq ask lv rv (remove ask lv st)
-
-  (* Give the set of reachables from argument. *)
-  let reachables ~deep (ask: Queries.ask) es =
-    let reachable acc e =
-      let q = if deep then Queries.ReachableFrom e else Queries.MayPointTo e in
-      let ad = ask.f q in
-      Queries.AD.join ad acc
+    let is_bitfield = match snd (removeOffsetLval lv) with
+      | Field ({fbitfield = Some _; _}, _) -> true
+      | _ -> false
     in
-    List.fold_left reachable (Queries.AD.empty ()) es
-
+    let st = remove ask lv st in
+    let operand = match rv with
+      | Lval rlv when typ_equal (Cilfacade.typeOfLval rlv) (Cilfacade.typeOfLval lv) -> mkAddrOf rlv (* rlv may be lv, but does not overlap partially *)
+      | _ -> rv
+    in
+    if is_bitfield (* may not hold the value of rv *)
+    || may_change ask lv operand || may_change ask lv (mkAddrOf lv) (* e.g. x = a[x] *)
+    then st
+    else add_eq ask lv rv st
 
   (* Probably ok as is. *)
   let body man f = man.local
@@ -465,14 +274,13 @@ struct
 
   (* Just remove things that go out of scope. *)
   let return man exp fundec  =
-    let rm acc v = remove (Analyses.ask_of_man man) (Cil.var v) acc in
-    List.fold_left rm man.local (fundec.sformals@fundec.slocals)
+    D.filter (fun e -> not (has_own_var fundec e)) man.local
 
   let assign man (lval:lval) (rval:exp) : D.t  =
     assign_eq (Analyses.ask_of_man man) lval rval man.local
 
-  (* First assign arguments to parameters. Then join it with reachables, to get
-     rid of equalities that are not reachable. *)
+  (* First assign arguments to parameters.
+     In a recursive call, the variables of f in the arguments and in the state of the caller belong to another activation. *)
   let enter man lval fexp f args =
     let rec fold_left2 f r xs ys =
       match xs, ys with
@@ -480,10 +288,10 @@ struct
       | _ -> r
     in
     let assign_one_param st v exp =
-      assign_eq (Analyses.ask_of_man man) (Cil.var v) exp st
+      if has_own_var f exp then st else add_eq (Analyses.ask_of_man man) (Cil.var v) exp st
     in
     let nst =
-      try fold_left2 assign_one_param man.local f.sformals args
+      try fold_left2 assign_one_param (D.filter (fun e -> not (has_own_var f e)) man.local) f.sformals args
       with SetDomain.Unsupported _ -> (* ignore varargs fr now *) D.top ()
     in
     match D.is_bot man.local with
@@ -495,15 +303,11 @@ struct
     let d_local =
       (* if we are multithreaded, we run the risk, that some mutex protected variables got unlocked, so in this case caller state goes to top
          TODO: !!Unsound, this analysis does not handle this case -> regtest 63 08!! *)
-      if Queries.AD.is_top tainted || ThreadFlag.has_ever_been_multi (Analyses.ask_of_man man) then
+      if Queries.AD.is_top tainted || ThreadFlag.has_ever_been_multi f_ask then
         D.top ()
       else
-        let taint_exp =
-          Queries.AD.to_mval tainted
-          |> List.map Addr.Mval.to_cil_exp
-          |> Queries.ES.of_list
-        in
-        D.filter (fun exp -> not (Queries.ES.mem exp taint_exp)) man.local
+        let changed = may_change_by (Analyses.ask_of_man man) tainted in
+        D.filter (fun e -> not (changed e)) man.local
     in
     let d = D.meet au d_local in
     match D.is_bot man.local with
@@ -515,51 +319,13 @@ struct
     | Some lval -> remove (Analyses.ask_of_man man) lval man.local
     | None -> man.local
 
-  let remove_reachable ~deep ask es st =
-    let rs = reachables ~deep ask es in
-    if M.tracing then M.tracel "var_eq" "remove_reachable %a: %a" (Pretty.d_list ", " d_exp) es AD.pretty rs;
-    (* Prior to https://github.com/goblint/analyzer/pull/694 checks were done "in the other direction":
-       each expression in st was checked for reachability from es/rs using very conservative but also unsound reachable_from.
-       It is unknown, why that was necessary. *)
-    Queries.AD.fold (fun addr st ->
-        match addr with
-        | Queries.AD.Addr.Addr mval -> remove ask (ValueDomain.Mval.to_cil mval) st
-        | UnknownPtr -> D.top ()
-        | _ -> st
-      ) rs st
-
-  let unknown_fn man lval f args =
-    let desc = LF.find f in
-    let shallow_args = LibraryDesc.Accesses.find desc.accs ~kind:Write ~deep:false args in
-    let deep_args = LibraryDesc.Accesses.find desc.accs ~kind:Write ~deep:true args in
-    let shallow_args =
-      match lval with
-      | Some l -> mkAddrOf l :: shallow_args
-      | None -> shallow_args
-    in
-    match D.is_bot man.local with
-    | true -> raise Analyses.Deadcode
-    | false ->
-      let ask = Analyses.ask_of_man man in
-      man.local
-      |> remove_reachable ~deep:false ask shallow_args
-      |> remove_reachable ~deep:true ask deep_args
-
-  (* remove all variables that are reachable from arguments *)
   let special man lval f args =
-    let desc = LibraryFunctions.find f in
-    match desc.special args with
-    | Identity e ->
-      begin match lval with
-        | Some x -> assign man x e
-        | None -> unknown_fn man lval f args
-      end
-    | ThreadCreate { arg; _ } ->
-      begin match D.is_bot man.local with
-        | true -> raise Analyses.Deadcode
-        | false -> remove_reachable ~deep:true (Analyses.ask_of_man man) [arg] man.local
-      end
-    | _ -> unknown_fn man lval f args
+    match (LF.find f).special args, lval with
+    | Identity e, Some lval -> assign man lval e
+    | _, _ ->
+      let changed = may_change_by_call (Analyses.ask_of_man man) lval f args in
+      D.filter (fun e -> not (changed e)) man.local
+
   (* query stuff *)
 
   let eq_set (e:exp) s =

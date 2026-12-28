@@ -33,13 +33,10 @@ struct
   let branch man exp tv = man.local
   let body   man f = man.local
 
-  let invalidate_exp ask exp st =
-    D.filter (fun e -> not (VarEq.may_change ask exp e)) st
+  let invalidate may_change st =
+    D.filter (fun e -> not (may_change e)) st
 
-  let invalidate_lval ask lv st =
-    invalidate_exp ask (mkAddrOf lv) st
-
-  let assign man lval rval = invalidate_lval (Analyses.ask_of_man man) lval man.local
+  let assign man lval rval = invalidate (VarEq.may_change (Analyses.ask_of_man man) lval) man.local
 
   let return man exp fundec =
     let rm list acc = List.fold_left (Fun.flip D.remove_var) acc list in
@@ -90,16 +87,7 @@ struct
     | Unlock lock, _ ->
       D.remove (Analyses.ask_of_man man) lock man.local
     | _, _ ->
-      let st =
-        match lval with
-        | Some lv -> invalidate_lval (Analyses.ask_of_man man) lv man.local
-        | None -> man.local
-      in
-      let write_args =
-        LibraryDesc.Accesses.find desc.accs ~kind:Write arglist
-      in
-      (* TODO: why doesn't invalidate_exp involve any reachable for deep write? *)
-      List.fold_left (fun st e -> invalidate_exp (Analyses.ask_of_man man) e st) st write_args
+      invalidate (VarEq.may_change_by_call (Analyses.ask_of_man man) lval f arglist) man.local
 
 
   module A =
