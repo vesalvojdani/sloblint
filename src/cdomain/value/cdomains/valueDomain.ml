@@ -430,10 +430,10 @@ struct
     in
     (* [in_struct] is whether the offset has been moved to the first member of a struct. *)
     let rec adjust_offs ?(in_struct=false) v o d =
-      let ta = try PointerArith.type_of ~base:v.vtype o with Offset.Type_of_error (t,s) -> raise (CastError s) in
-      let info = GobPretty.sprintf "Ptr-Cast %a from %a to %a" Addr.pretty (Addr.Addr (v,o)) d_type ta d_type t in
-      if M.tracing then M.tracel "casta" "%s" info; (* TODO: inline info? *)
-      let err s = raise (CastError (s ^ " (" ^ info ^ ")")) in
+      let ta = try PointerArith.type_of ~base:v.vtype o with Offset.Type_of_error (t,s) -> raise (CastError (if M.tracing then Lazy.force s else "no type")) in
+      let info () = GobPretty.sprintf "Ptr-Cast %a from %a to %a" Addr.pretty (Addr.Addr (v,o)) d_type ta d_type t in
+      if M.tracing then M.tracel "casta" "%s" (info ()); (* TODO: inline info? *)
+      let err s = raise (CastError (if M.tracing then s ^ " (" ^ info () ^ ")" else s)) in (* only traced, and the text is expensive *)
       match Stdlib.compare (bitsSizeOf (stripVarLenArr t)) (bitsSizeOf (stripVarLenArr ta)) with (* TODO is it enough to compare the size? -> yes? *)
       | 0 ->
         if M.tracing then M.tracel "casta" "same size";

@@ -162,11 +162,11 @@ struct
     | TPtr (t,_), `Index (i,o) -> type_of ~base:t o
     | TComp (ci,_), `Field (f,o) ->
       let fi = try getCompField ci f.fname
-        with Not_found -> raise (Type_of_error (t, show o))
+        with Not_found -> raise (Type_of_error (t, lazy (show o)))
       in type_of ~base:fi.ftype o
     (* TODO: Why? Imprecise on zstd-thread-pool regression tests. *)
     (* | TComp _, `Index (_,o) -> type_of ~base:t o (* this happens (hmmer, perlbench). safe? *) *)
-    | t, o -> raise (Type_of_error (t, show o))
+    | t, o -> raise (Type_of_error (t, lazy (show o)))
 
   let rec prefix (x: t) (y: t): t option = match x,y with
     | `Index (x, xs), `Index (y, ys) when Idx.equal x y -> prefix xs ys
@@ -305,6 +305,6 @@ end
 
 
 let () = Printexc.register_printer (function
-    | Type_of_error (t, o) -> Some (GobPretty.sprintf "Offset.Type_of_error(%a, %s)" d_plaintype t o)
+    | Type_of_error (t, o) -> Some (GobPretty.sprintf "Offset.Type_of_error(%a, %s)" d_plaintype t (Lazy.force o))
     | _ -> None (* for other exceptions *)
   )

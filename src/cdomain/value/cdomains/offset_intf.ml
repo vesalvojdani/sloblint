@@ -27,7 +27,7 @@ struct
   module type Lattice = IntDomain.ZDefault
 end
 
-exception Type_of_error of GoblintCil.typ * string
+exception Type_of_error of GoblintCil.typ * string Lazy.t
 
 module type Printable =
 sig
@@ -145,7 +145,7 @@ sig
         Represents a definite index. *)
   end
 
-  exception Type_of_error of GoblintCil.typ * string
+  exception Type_of_error of GoblintCil.typ * string Lazy.t
   (** {!Printable.type_of} could not follow offset completely. *)
 
   (** Polymorphic offset operations. *)
