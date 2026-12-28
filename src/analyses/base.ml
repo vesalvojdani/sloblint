@@ -2513,7 +2513,8 @@ struct
           set ~man st lv_a lv_typ (VD.top_value lv_typ)
     in
     (* Returns a tuple, the first is the address of the blob if one was allocated, the second is the returned address (may contain null pointer or be only null-pointer) *)
-    let alloc (loc: Q.AllocationLocation.t) size =
+    (* The allocated size is the product of [sizes]. *)
+    let alloc (loc: Q.AllocationLocation.t) sizes =
       let zero_option, fail_option =
         match loc with
         | Heap -> "sem.malloc.zero", "sem.malloc.fail"
@@ -2527,10 +2528,9 @@ struct
         | "either" -> true, true
         | _ -> assert false
       in
-      let bytes = eval_int ~man st size in
-      let cmp_bytes_with_zero = ID.equal_to Z.zero bytes in
-      let bytes_may_be_zero = cmp_bytes_with_zero <> `Neq in
-      let bytes_may_be_nonzero = cmp_bytes_with_zero <> `Eq in
+      let cmp_with_zero = List.map (fun size -> ID.equal_to Z.zero (eval_int ~man st size)) sizes in
+      let bytes_may_be_zero = List.exists ((<>) `Neq) cmp_with_zero in
+      let bytes_may_be_nonzero = List.for_all ((<>) `Eq) cmp_with_zero in
       let include_null = (bytes_may_be_nonzero && get_bool fail_option) || (bytes_may_be_zero && alloc_zero_null) in
       let include_pointer = bytes_may_be_nonzero || alloc_zero_pointer in
       if not include_pointer then
@@ -2752,7 +2752,7 @@ struct
         match lv with
         | Some lv ->
           let loc = match op with | Alloca _ -> Stack | Malloc _ -> Heap | _ -> assert false in
-          let (heap_var, addr) = alloc loc size in
+          let (heap_var, addr) = alloc loc [size] in
           (* ignore @@ printf "alloca will allocate %a bytes\n" ID.pretty (eval_int ~man size); *)
           let blob_set = Option.map_default (fun heap_var -> [(heap_var, TVoid [], VD.Blob (VD.bot (), SizeDomain.lift (eval_int ~man st size), ZeroInit.malloc))]) [] heap_var in
           set_many ~man st ((eval_lv ~man st lv, (Cilfacade.typeOfLval lv), VD.Address addr) :: blob_set)
@@ -2761,7 +2761,7 @@ struct
     | Calloc { count = n; size }, _ ->
       begin match lv with
         | Some lv -> (* array length is set to one, as num*size is done when turning into `Calloc *)
-          let (heap_var, addr) = alloc Queries.AllocationLocation.Heap size in
+          let (heap_var, addr) = alloc Queries.AllocationLocation.Heap [n; size] in
           let sizeval = eval_int ~man st size in
           let countval = eval_int ~man st n in
           if ID.equal_to Z.one countval = `Eq then
@@ -2796,7 +2796,7 @@ struct
           let p_addr_get = get ~man st p_addr' None in (* implicitly includes join of malloc value (VD.bot) *)
           let size_int = eval_int ~man st size in
           let heap_val:value = Blob (p_addr_get, SizeDomain.lift size_int, ZeroInit.malloc) in (* copy old contents with new size *)
-          let (heap_var,addr) = alloc Queries.AllocationLocation.Heap size in
+          let (heap_var,addr) = alloc Queries.AllocationLocation.Heap [size] in
           let lv_addr = eval_lv ~man st lv in
           let blob_set = Option.map_default (fun heap_addr -> [heap_addr, TVoid [], heap_val]) [] heap_var in
           (* TODO: free (i.e. invalidate) old blob if successful? *)
