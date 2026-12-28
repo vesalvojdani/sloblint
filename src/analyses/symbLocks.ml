@@ -67,6 +67,7 @@ struct
   let access man (a: Queries.access) =
     match a with
     | Point
+    | Memory {kind = Free; _} (* the block may have more elements than the one that [exp] points to *)
     | Memory {reach = true; _} -> (* the memory may be behind a pointer in the object that [exp] points to *)
       A.empty ()
     | Memory {exp = e; _} ->

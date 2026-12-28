@@ -10,7 +10,7 @@ struct
     | Deref
     | Cast of CilType.Typ.t (** To a pointer to objects of another type. *)
     | Field of CilType.Fieldinfo.t
-    | Index of CilType.Exp.t
+    | Index of CilType.Exp.t * (bool [@equal fun _ _ -> true]) (** Whether the element is certainly in the array. An index that is added to a pointer may leave it for another row of a matrix. *)
   [@@deriving eq]
 
   type t = step list
@@ -25,7 +25,17 @@ struct
   let rec address e path =
     match e with
     | AddrOf lval -> memory lval path
-    | StartOf lval -> memory lval (Index zero :: path)
+    | StartOf lval -> memory lval (Index (zero, true) :: path)
+    | BinOp ((IndexPI | PlusPI), StartOf lval, i, _) ->
+      let in_array = match getInteger (constFold true i), unrollType (Cilfacade.typeOfLval lval) with
+        | Some i, TArray (_, len, _) ->
+          begin match lenOfArray len with
+            | len -> Z.sign i >= 0 && Z.lt i (Z.of_int len)
+            | exception LenOfArray -> false
+          end
+        | _, _ -> false
+      in
+      memory lval (Index (i, in_array) :: path)
     | Lval lval -> memory lval (Deref :: path)
     | CastE (_, t, e') ->
       let target = target_type e and target' = target_type e' in
@@ -37,13 +47,13 @@ struct
     let rec offset = function
       | NoOffset -> path
       | Field (f, o) -> Field f :: offset o
-      | Index (i, o) -> Index i :: offset o
+      | Index (i, o) -> Index (i, true) :: offset o
     in
     match host with
     | Var v -> Var v :: offset o
     | Mem e -> address e (offset o)
 
-  (** Path to the memory at the address [e]. [None] if [e] contains arithmetic. *)
+  (** Path to the memory at the address [e]. [None] if [e] contains arithmetic other than from the first element of an array. *)
   let of_address e =
     match address e [] with
     | path -> Some path
@@ -54,6 +64,12 @@ struct
       | Field _ | Index _ -> true
       | Var _ | Deref | Cast _ -> false
     )
+
+  (** Whether the steps do not leave the array element where they start for another element. *)
+  let stays_in_element path = stays_inside path && List.for_all (function
+      | Index (_, in_array) -> in_array
+      | _ -> true
+    ) path
 end
 
 (** Index in the offset of a symbolic lock. *)
@@ -123,7 +139,7 @@ struct
     | Field f :: path ->
       let+ o = to_offs path in
       `Field (f, o)
-    | Index i :: path ->
+    | Index (i, _) :: path ->
       let* i = getInteger (constFold true i) in
       let+ o = to_offs path in
       `Index (Idx.Const i, o)
@@ -142,13 +158,13 @@ struct
   let with_same_index ~must_be_equal ~is_unique (access: Path.t) (mutex: Path.t) =
     let rec split fields: Path.t -> _ = function
       | Field f :: path when f.fcomp.cstruct -> split (f :: fields) path (* members of a union overlap *)
-      | Index i :: path -> Some (fields, i, path)
+      | Index (i, _) :: path -> Some (fields, i, path)
       | _ -> None
     in
     match access, mutex with
     | Var _ :: access, Var m :: mutex when is_unique m ->
       begin match split [] access, split [] mutex with
-        | Some (_, i, access), Some (fields, i', mutex) when Path.stays_inside access && must_be_equal i i' ->
+        | Some (_, i, access), Some (fields, i', mutex) when Path.stays_in_element access && must_be_equal i i' ->
           Option.map (fun o -> `Right (m, List.fold_left (fun o f -> `Field (f, o)) (`Index (Idx.Star, o)) fields)) (to_offs mutex)
         | _, _ -> None
       end
