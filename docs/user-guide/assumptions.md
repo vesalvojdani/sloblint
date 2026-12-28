@@ -46,6 +46,8 @@ _NB! This list is likely incomplete._
     after a long list of undefined behaviors.
 
     Goblint does not report reading from uninitialized memory allocated by `malloc`.
+    A block, or a field of it, that has not been written on any path is read as an unknown value.
+    After a write on one path, to one element of an allocated array, or to one of several blocks from the same allocation, the other paths, elements and blocks are assumed to be written, too.
 
     This affects the `base` analysis.
 
