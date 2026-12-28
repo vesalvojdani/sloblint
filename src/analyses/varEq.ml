@@ -217,6 +217,31 @@ struct
       | exception Cilfacade.TypeOfError _
       | _ -> voidType
     in (* type of thing that changed: typeof( *b ) *)
+    (* Offset of the memory in [v] that an access via the pointer [e] to the address ([v], [o]) covers.
+       It is [`NoOffset] for all of [v] if the accessed type is larger than the target or the offset does not fit the type of [v]. *)
+    let accessed_offset e (v, o) =
+      let rec fit ~in_array t o =
+        match unrollType t, o with
+        | t, `NoOffset -> (`NoOffset, t)
+        | TArray (t, _, _), `Index (i, o) ->
+          let (o, t) = fit ~in_array:true t o in
+          (`Index (i, o), t)
+        | t, `Index (_, o) when not in_array -> fit ~in_array t o (* p[0] is *p *)
+        | TComp (c, _), `Field (f, _) when not (CilType.Compinfo.equal c f.fcomp) -> raise Stdlib.Exit
+        | (TComp _ | TVoid _), `Field (f, o) -> (* void for allocated memory *)
+          let (o, t) = fit ~in_array:false f.ftype o in
+          (`Field (f, o), t)
+        | _, _ -> raise Stdlib.Exit
+      in
+      match
+        let (o, target) = fit ~in_array:false v.vtype (Addr.Offs.to_exp o) in (* TODO: avoid conversion? *)
+        match unrollType (Cilfacade.typeOf e) with
+        | TPtr (t, _) when Cilfacade.bytesSizeOf t > Cilfacade.bytesSizeOf target -> `NoOffset
+        | _ -> o
+      with
+      | o -> o
+      | exception (Stdlib.Exit | Cilfacade.TypeOfError _ | Cil.SizeOfError _) -> `NoOffset
+    in
     let rec type_may_change_apt a =
       (* With abstract points-to (like in type invariants in accesses).
          Here we implement it in part --- minimum to protect local integers. *)
@@ -281,23 +306,24 @@ struct
         | CastE   (_,t,e) -> addrOfExp e
         | _ -> None
       in
-      let lval_is_not_disjoint (v,o) aad =
+      let lval_is_not_disjoint (v,o) e aad =
         let index_may_equal i1 i2 =
           match Cil.getInteger i1, Cil.getInteger i2 with
           | Some i1, Some i2 -> Z.equal i1 i2
           | _, _ -> true (* unknown index *)
         in
-        let rec oleq o s =
+        (* Whether the memory at the two offsets may overlap. *)
+        let rec may_overlap o s =
           match o, s with
-          | `NoOffset, _ -> true
-          | `Field (f1,o), `Field (f2,s) when CilType.Fieldinfo.equal f1 f2 -> oleq o s
-          | `Index (i1,o), `Index (i2,s) when index_may_equal i1 i2 -> oleq o s
-          | _ -> false
+          | `Field (f1, o), `Field (f2, s) when CilType.Fieldinfo.equal f1 f2 -> may_overlap o s
+          | `Field (f1, _), `Field (f2, _) -> not (f1.fcomp.cstruct && CilType.Compinfo.equal f1.fcomp f2.fcomp) (* members of a union overlap *)
+          | `Index (i1, o), `Index (i2, s) -> index_may_equal i1 i2 && may_overlap o s
+          | _, _ -> true
         in
         if Queries.AD.is_top aad
         then false
         else Queries.AD.exists (function
-            | Addr (u,s) -> CilType.Varinfo.equal v u && oleq o (Addr.Offs.to_exp s) (* TODO: avoid conversion? *)
+            | Addr (u,s) -> CilType.Varinfo.equal v u && may_overlap o (accessed_offset e (u, s))
             | _ -> false
           ) aad
       in
@@ -306,7 +332,7 @@ struct
         | None -> (Queries.AD.bot (), false)
         | Some e ->
           let aad = pt e in
-          (aad, lval_is_not_disjoint bl aad)
+          (aad, lval_is_not_disjoint bl e aad)
       in
       if Queries.AD.is_top aad
       then type_may_change_apt a
@@ -337,7 +363,7 @@ struct
       else if Queries.AD.is_top bad
       then ((*Messages.warn ~category:Analyzer "No PT-set: switching to types ";*) type_may_change_apt a )
       else Queries.AD.exists (function
-          | Addr (v,o) -> lval_may_change_pt a (v, Addr.Offs.to_exp o) (* TODO: avoid conversion? *)
+          | Addr (v,o) -> lval_may_change_pt a (v, accessed_offset b (v, o))
           | _ -> false
         ) bad
     in
