@@ -210,6 +210,25 @@ struct
     if M.tracing then  M.trace "congruence" "shift_right : %a %a becomes %a " pretty x pretty y pretty res;
     res
 
+  (* Handle unsigned overflows.
+     From n === k mod (2^a * b), we conclude n === k mod 2^a, for a <= bitwidth.
+     The congruence modulo b may not persist on an overflow. *)
+  let handle_overflow ik (c, m) =
+    if m =: Z.zero then
+      normalize ik (Some (c, m))
+    else
+      (* Find largest m'=2^k (for some k) such that m is divisible by m' *)
+      let tz = Z.trailing_zeros m in
+      let m' = Z.shift_left Z.one tz in
+
+      let max = (snd (Size.range ik)) +: Z.one in
+      if m' >=: max then
+        (* if m' >= 2 ^ {bitlength}, there is only one value in range *)
+        let c' = c %: max in
+        Some (c', Z.zero)
+      else
+        normalize ik (Some (c, m'))
+
   let shift_left ik x y =
     (* Naive primality test *)
     (* let is_prime n =
@@ -234,31 +253,12 @@ struct
         (* if is_prime (m' +: Z.one) then
              normalize ik @@ Some (x *: c, Z.gcd (x *: m) ((c *: x) *: (m' +: Z.one)))
            else *)
-        normalize ik @@ Some (x *: c, Z.gcd (x *: m) (c *: x))
+        handle_overflow ik (x *: c, Z.gcd (x *: m) (c *: x))
 
   let shift_left ik x y =
     let res = shift_left ik x y in
     if M.tracing then  M.trace "congruence" "shift_left : %a %a becomes %a " pretty x pretty y pretty res;
     res
-
-  (* Handle unsigned overflows.
-     From n === k mod (2^a * b), we conclude n === k mod 2^a, for a <= bitwidth.
-     The congruence modulo b may not persist on an overflow. *)
-  let handle_overflow ik (c, m) =
-    if m =: Z.zero then
-      normalize ik (Some (c, m))
-    else
-      (* Find largest m'=2^k (for some k) such that m is divisible by m' *)
-      let tz = Z.trailing_zeros m in
-      let m' = Z.shift_left Z.one tz in
-
-      let max = (snd (Size.range ik)) +: Z.one in
-      if m' >=: max then
-        (* if m' >= 2 ^ {bitlength}, there is only one value in range *)
-        let c' = c %: max in
-        Some (c', Z.zero)
-      else
-        normalize ik (Some (c, m'))
 
   let mul ?(no_ov=false) ik x y =
     let no_ov_case (c1, m1) (c2, m2) =
