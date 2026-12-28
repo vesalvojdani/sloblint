@@ -70,6 +70,9 @@ struct
     let v_ins = VH.create 10 in
     let visitor = object
       inherit nopCilVisitor
+      method! vexpr = function
+        | AddrOf _ | StartOf _ -> SkipChildren (* taking the address of g does not read g, and &g#in would be a different address *)
+        | _ -> DoChildren
       method! vlval = function
         | (Var v, NoOffset) when (v.vglob || ThreadEscape.has_escaped ask v) && RD.Tracked.varinfo_tracked v ->
           let v_in =
@@ -330,7 +333,7 @@ struct
     let any_local_reachable = any_local_reachable fundec reachable_from_args in
     RD.remove_filter_with new_rel (fun var ->
         match RV.find_metadata var with
-        | Some (Local v) when not (belongs_to_fundec fundec var || any_local_reachable || ThreadEscape.has_escaped (Analyses.ask_of_man man) v) -> true (* remove caller locals provided they are unreachable *)
+        | Some (Local v) when not (belongs_to_fundec fundec var || any_local_reachable || ThreadEscape.may_escape (Analyses.ask_of_man man) v) -> true (* remove caller locals provided they are unreachable *)
         | Some (Arg _) when not (List.mem_cmp Apron.Var.compare var arg_vars) -> true (* remove caller args, but keep just added args *)
         | _ -> false (* keep everything else (just added args, globals, global privs) *)
       );
@@ -395,19 +398,31 @@ struct
     if M.tracing then M.tracel "combine-rel" "relation st: %a" D.pretty st;
     if M.tracing then M.tracel "combine-rel" "relation fun_st: %a" D.pretty fun_st;
     let new_fun_rel = RD.add_vars fun_st.rel (RD.vars st.rel) in
+    let ask = Analyses.ask_of_man man in
+    let tainted = f_ask.f Queries.MayBeTainted in
+    let tainted_vars = TaintPartialContexts.conv_varset tainted in
     let arg_substitutes =
+      (* Substituting the actual [e] for the formal's argument variable in the callee's final state
+         relates the argument's value at the call to the value of [e] in the callee's final state.
+         This is only valid if the call leaves the variables of [e] unchanged.
+         The callee may change those reachable from the arguments,
+         and globals and escaped locals unless the taint analysis shows that it does not.
+         (Like [new_rel] below, the latter does not account for writes by other threads during the call.) *)
+      let unchanged_by_call v =
+        not (VS.mem v reachable_from_args)
+        && (not (v.vglob || ThreadEscape.may_escape ask v) || not (TaintPartialContexts.VS.mem v tainted_vars))
+      in
       let filter_actuals (x,e) =
         RD.Tracked.varinfo_tracked x
-        && List.for_all (fun v -> not (VS.mem v reachable_from_args)) (Basetype.CilExp.get_vars e)
+        && List.for_all unchanged_by_call (Basetype.CilExp.get_vars e)
       in
       GobList.combine_short f.sformals args (* TODO: is it right to ignore missing formals/args? *)
-      (* Do not do replacement for actuals whose value may be modified after the call *)
+      (* Do not do replacement for actuals whose value may be modified by or after the call *)
       |> List.filter filter_actuals
       |> List.map (Tuple2.map1 RV.arg)
     in
     (* RD.substitute_exp_parallel_with new_fun_rel arg_substitutes; (* doesn't need to be parallel since exps aren't arg vars directly *) *)
     (* TODO: parallel version of assign_from_globals_wrapper? *)
-    let ask = Analyses.ask_of_man man in
     let new_fun_rel = List.fold_left (fun new_fun_rel (var, e) ->
         assign_from_globals_wrapper ask man.global {st with rel = new_fun_rel} e (fun rel' e' ->
             (* not an assign, but still works? *)
@@ -421,11 +436,9 @@ struct
     let arg_vars = f.sformals |> List.filter (RD.Tracked.varinfo_tracked) |> List.map RV.arg in
     if M.tracing then M.tracel "combine-rel" "relation remove vars: %a" (docList (GobApron.Var.pretty ())) arg_vars;
     RD.remove_vars_with new_fun_rel arg_vars; (* fine to remove arg vars that also exist in caller because unify from new_rel adds them back with proper constraints *)
-    let tainted = f_ask.f Queries.MayBeTainted in
-    let tainted_vars = TaintPartialContexts.conv_varset tainted in
     let new_rel = RD.keep_filter st.rel (fun var ->
         match RV.find_metadata var with
-        | Some (Local v) when not (belongs_to_fundec fundec var || any_local_reachable || ThreadEscape.has_escaped ask v) -> true (* keep caller locals, provided they were not passed to the function *)
+        | Some (Local v) when not (belongs_to_fundec fundec var || any_local_reachable || ThreadEscape.may_escape ask v) -> true (* keep caller locals, provided they were not passed to the function *)
         | Some (Arg _) -> true (* keep caller args *)
         | Some ((Local _ | Global _)) when not (RD.mem_var new_fun_rel var) -> false (* remove locals and globals, for which no record exists in the new_fun_apr *)
         | Some ((Local v | Global v)) when not (TaintPartialContexts.VS.mem v tainted_vars) -> true (* keep locals and globals, which have not been touched by the call *)

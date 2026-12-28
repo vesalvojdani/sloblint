@@ -6,14 +6,26 @@ open Analyses
 module M = Messages
 module AD = Queries.AD
 
-let has_escaped (ask: Queries.ask) (v: varinfo): bool =
+(** Whether the address of local [v] may have been made reachable from a global
+    or another thread. Unlike {!has_escaped}, this also holds with
+    [exp.single-threaded]: a function called while [v] lives may access [v]
+    through a global. *)
+let may_escape (ask: Queries.ask) (v: varinfo): bool =
   assert (not v.vglob);
   if not v.vaddrof then
     false (* Cannot have escaped without taking address. Override provides extra precision for degenerate ask in base to_value_domain_ask used for partitioned arrays. *)
-  else if GobConfig.get_bool "exp.single-threaded" then
-    false (* Cannot have escaped if no other threads are assumed to exist. Override provides extra precision for analyzing single-threaded programs without escape analysis. *)
   else
     ask.f (Queries.MayEscape v)
+
+(** Whether local [v] may have escaped to other threads: as {!may_escape}, but
+    never with [exp.single-threaded]. *)
+let has_escaped (ask: Queries.ask) (v: varinfo): bool =
+  if GobConfig.get_bool "exp.single-threaded" then (
+    assert (not v.vglob);
+    false (* Cannot have escaped if no other threads are assumed to exist. Override provides extra precision for analyzing single-threaded programs without escape analysis. *)
+  )
+  else
+    may_escape ask v
 
 module Spec =
 struct
@@ -136,7 +148,7 @@ struct
   let assign man (lval:lval) (rval:exp) : D.t =
     let ask = Analyses.ask_of_man man in
     let vs = mpt ask (AddrOf lval) in
-    if D.exists (fun v -> v.vglob || has_escaped ask v) vs then (
+    if D.exists (fun v -> v.vglob || may_escape ask v) vs then (
       let escaped = escape_rval man ask rval in
       D.join man.local escaped
     ) else begin
@@ -146,7 +158,7 @@ struct
   let combine_assign man (lval:lval option) (fexp:exp) f args fc au f_ask : D.t =
     let ask = Analyses.ask_of_man man in
     match lval with
-    | Some lval when D.exists (fun v -> v.vglob || has_escaped ask v) (mpt ask (AddrOf lval)) ->
+    | Some lval when D.exists (fun v -> v.vglob || may_escape ask v) (mpt ask (AddrOf lval)) ->
       let rval = Lval (ReturnUtil.return_lval ()) in
       let escaped = escape_rval man f_ask rval in (* Using f_ask because the return value is only accessible in the context of that function at this point *)
       D.join man.local escaped
