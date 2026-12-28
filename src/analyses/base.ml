@@ -1760,8 +1760,9 @@ struct
       let priv_getg = priv_getg man.global in
       (* Optimization to avoid evaluating integer values when setting them.
           The case when invariant = true requires the old_value to be sound for the meet.
-          Allocated blocks are representend by Blobs with additional information, so they need to be looked-up. *)
-      let old_value = if not invariant && Cil.isIntegralType x.vtype && not (man.ask (IsAllocVar x)) && offs = `NoOffset then begin
+          Allocated blocks are representend by Blobs with additional information, so they need to be looked-up.
+          A weak update joins the old value. *)
+      let old_value = if not invariant && Cil.isIntegralType x.vtype && not (man.ask (IsAllocVar x)) && offs = `NoOffset && not (WeakUpdates.mem x st.weak) then begin
           VD.bot_value ~varAttr:x.vattr lval_type
         end else
           Priv.read_global ask priv_getg st x
@@ -2219,14 +2220,40 @@ struct
     let reachable = List.filter (fun v -> CPA.mem v st.cpa) reachable in
     let new_cpa = CPA.add_seq (List.to_seq reachable |> Seq.map (fun v -> (v, CPA.find v st.cpa))) new_cpa in (* TODO: is this some kind of Map merge? *)
 
+    (* Locals of this fundec which also have an outer copy (from a call down the callstack) that the callee may access:
+       reachable from the arguments, or escaped. The cell of such a local stands for the outer copy and the fresh one together,
+       so it holds the values of both.
+       After the program has become multithreaded, escaped locals are privatized like globals,
+       and only those are considered here which are already weakly updated in the caller. *)
+    let locals = fundec.sformals @ fundec.slocals in
+    let multi = thread || ThreadFlag.has_ever_been_multi ask in
+    let has_outer_copy v =
+      v.vaddrof && (
+        List.exists (CilType.Varinfo.equal v) reachable ||
+        if multi then
+          WeakUpdates.mem v st.weak
+        else
+          (* Not [is_global], which is false for escaped locals with exp.single-threaded. *)
+          (CPA.mem v st.cpa || WeakUpdates.mem v st.weak) && ask.f (Q.MayEscape v)
+      )
+    in
+    let outer_copies = List.filter has_outer_copy locals in
+    let new_cpa = List.fold_left (fun cpa v ->
+        let outer = if CPA.mem v st.cpa then CPA.find v st.cpa else VD.top_value ~varAttr:v.vattr v.vtype in
+        match List.find_opt (fun (formal, _) -> CilType.Varinfo.equal v formal) pa with
+        | Some (_, arg) -> CPA.add v (VD.join arg outer) cpa
+        | None -> CPA.add v outer cpa
+      ) new_cpa outer_copies
+    in
+
     (* Projection to Precision of the Callee *)
     let p = PU.int_precision_from_fundec fundec in
     let new_cpa = project (Queries.to_value_domain_ask ask) (Some p) new_cpa fundec in
 
-    (* Identify locals of this fundec for which an outer copy (from a call down the callstack) is reachable *)
-    let reachable_other_copies = List.filter (fun v -> GobOption.exists (CilType.Fundec.equal fundec) @@ Cilfacade.find_scope_fundec v) reachable in
-    (* Add to the set of weakly updated variables *)
-    let new_weak = WeakUpdates.join st.weak (WeakUpdates.of_list reachable_other_copies) in
+    (* The caller's weakly updated variables, except the locals of this fundec, and the locals that have an outer copy.
+       Any other local of this fundec has a cell for the fresh copy only. *)
+    let caller_weak = if WeakUpdates.is_top st.weak then st.weak else WeakUpdates.filter (fun v -> not (List.exists (CilType.Varinfo.equal v) locals)) st.weak in
+    let new_weak = WeakUpdates.join caller_weak (WeakUpdates.of_list outer_copies) in
     {st' with cpa = new_cpa; weak = new_weak}
 
   let enter man lval fexp fn args : (D.t * D.t) list =
