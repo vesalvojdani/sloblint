@@ -139,7 +139,7 @@ let test_closure_definition _ =
     fix s
   in
   let elem = mkCompInfo true "elem" (fun _ -> [("x", intPtrType, None, [], locUnknown); ("y", TArray (intPtrType, Some (integer 4), []), None, [], locUnknown);
-                                             ("z", TArray (intPtrType, Some (integer 4), []), None, [], locUnknown)]) [] in
+                                               ("z", TArray (intPtrType, Some (integer 4), []), None, [], locUnknown)]) [] in
   let global k = makeGlobalVar (Printf.sprintf "a%d" k) (TArray (TComp (elem, []), Some (integer 4), [])) in
   let paths = [NoOffset; Field (fld elem "x", NoOffset); Field (fld elem "y", NoOffset); Field (fld elem "y", Index (zero, NoOffset)); Field (fld elem "y", Index (Lval (var i), NoOffset)); Field (fld elem "z", Index (zero, NoOffset))] in
   let structs = List.init 3 (fun k -> makeGlobalVar (Printf.sprintf "s%d" k) (TComp (elem, []))) in
