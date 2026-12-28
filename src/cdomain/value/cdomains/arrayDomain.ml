@@ -576,13 +576,16 @@ struct
         )
       | Partitioned (e, (xl, xm, xr)) ->
         let isEqual = VDQ.must_be_equal ask.eval_int in
+        (* A part without elements is left as it is, because {!smart_join} and {!smart_leq} ignore it. *)
+        let lub_left = if equals_zero e then xl else lubIfNotBot xl in
+        let lub_right = if equals_maxIndex e then xr else lubIfNotBot xr in
         match i with
         | Some i' when not use_last || not_allowed_for_part i' -> begin
             let default =
               let left =
                 match VDQ.may_be_less ask.eval_int i' e with     (* (may i < e) ? xl : bot *) (* TODO: untested *)
                 | false -> xl
-                | _ -> lubIfNotBot xl in
+                | _ -> lub_left in
               let middle =
                 match VDQ.may_be_equal ask.eval_int i' e with    (* (may i = e) ? xm : bot *)
                 | false -> xm
@@ -590,7 +593,7 @@ struct
               let right =
                 match VDQ.may_be_less ask.eval_int e i' with     (* (may i > e) ? xr : bot *) (* TODO: untested *)
                 | false -> xr
-                | _ -> lubIfNotBot xr in
+                | _ -> lub_right in
               Partitioned (e, (left, middle, right))
             in
             if isEqual e i' then
@@ -654,7 +657,7 @@ struct
             Partitioned (i',(left, a, right))
         | _ ->
           (* If the expression used to write is not known, all segments except the empty ones will be affected *)
-          Partitioned (e, (lubIfNotBot xl, Val.join xm a, lubIfNotBot xr))
+          Partitioned (e, (lub_left, Val.join xm a, lub_right))
 
   let set = set_with_length None
 

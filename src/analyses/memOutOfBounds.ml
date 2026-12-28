@@ -39,10 +39,13 @@ struct
     try ID.lt offs (IndexDomain.of_int Z.zero)
     with IntDomain.ArithmeticOnIntegerBot _ -> None
 
-  let check_offset_bounds (ptr_size: SizeDomain.t) (offs: IndexDomain.t) =
+  (** Whether an access to [width] bytes at offset [offs] starts before an object of [ptr_size] bytes, and whether it ends after it.
+      For [width] zero, whether [offs] is after the end. *)
+  let check_offset_bounds ~width (ptr_size: SizeDomain.t) (offs: IndexDomain.t) =
     let ptr_size_le_offs =
       try
-        SizeDomain.le ptr_size (SizeDomain.of_index offs)
+        let@ () = GobRef.wrap AnalysisState.executing_speculative_computations true in
+        SizeDomain.le ptr_size (SizeDomain.of_index (IndexDomain.add offs (IndexDomain.of_int (Z.of_int (width - 1)))))
       with IntDomain.ArithmeticOnIntegerBot _ -> (* happens if offs is definitely negative *)
         Some false (* then definitely before the end *)
     in
@@ -108,7 +111,7 @@ struct
       end
     | _ -> SizeDomain.top ()
 
-  let cil_offs_to_idx man typ offs =
+  let cil_offs_to_idx man offs =
     (* TODO: Some duplication with convert_offset in base.ml, unclear how to immediately get more reuse *)
     let rec convert_offset (ofs: offset) =
       match ofs with
@@ -129,14 +132,17 @@ struct
   let ptr_only_has_str_addr man ptr =
     ValueDomain.AD.for_all (function StrPtr _ -> true | _ -> false) (man.ask (Queries.MayPointTo ptr))
 
-  let get_addr_offset typ (addr: ValueDomain.Addr.t) =
+  (** The offset in bytes of [addr] from the start of its variable.
+      Indices in the offset count elements of the types declared in the variable's type, whatever the type of the pointer holding [addr]. *)
+  let get_addr_offset (addr: ValueDomain.Addr.t) =
     match addr with
-    | Addr (_, offs) -> PreValueDomain.Offs.to_index ~typ offs
+    | Addr (v, offs) -> PreValueDomain.Offs.to_index ~typ:v.vtype offs
     | UnknownPtr -> IndexDomain.top () (* TODO: does this make sense? *)
     | NullPtr
     | StrPtr _ -> IndexDomain.bot () (* TODO: do these make sense? *)
 
-  let rec check_lval_for_oob_access man ?(is_implicitly_derefed = false) lval =
+  (* [accessed] is whether the lvalue is read or written, and not only its address taken. *)
+  let rec check_lval_for_oob_access man ?(is_implicitly_derefed = false) ?(accessed = true) lval =
     (* If the lval does not contain a pointer or if it does contain a pointer, but only points to string addresses, then no need to WARN *)
     if (not @@ lval_contains_a_ptr lval) || ptr_only_has_str_addr man (Lval lval) then () (* TODO: why are StrPtrs special? *)
     else
@@ -146,48 +152,36 @@ struct
       | (Var _, _), false -> ()
       | (Var v, _), true -> check_no_binop_deref man (Lval lval)
       | (Mem e, o), _ ->
-        let ptr_type = typeOf e in
-        let offs_intdom = cil_offs_to_idx man ptr_type o in
-        let casted_offs = IndexDomain.lift offs_intdom in
-        let* addr = man.ask (Queries.MayPointTo e) in
-        let e_size = get_addr_size man addr in
-        begin match e_size with
-          | e_size when SizeDomain.is_top e_size ->
-            (set_mem_safety_flag InvalidDeref;
-             M.warn "Size of lval dereference expression %a is top. Out-of-bounds memory access may occur" d_exp e);
-            Checks.warn Checks.Category.InvalidMemoryAccess "Size of lval dereference expression %a is top. Out-of-bounds memory access may occur" d_exp e
-          | e_size when SizeDomain.is_bot e_size ->
-            (set_mem_safety_flag InvalidDeref;
-             M.warn "Size of lval dereference expression %a is bot. Out-of-bounds memory access may occur" d_exp e);
-            Checks.warn Checks.Category.InvalidMemoryAccess "Size of lval dereference expression %a is bot. Out-of-bounds memory access may occur" d_exp e
-          | es ->
-            let behavior = Undefined MemoryOutOfBoundsAccess in
-            let cwe_number = 823 in
-            begin match check_offset_bounds es casted_offs with
-              | Some true, _
-              | _, Some true ->
-                (set_mem_safety_flag InvalidDeref;
-                 M.error ~category:(Behavior behavior) ~tags:[CWE cwe_number] "Size of lval dereference expression is %a (in bytes). It is offset by %a (in bytes). Memory out-of-bounds access must occur" SizeDomain.pretty es ID.pretty casted_offs);
-                Checks.error Checks.Category.InvalidMemoryAccess "Size of lval dereference expression is %a (in bytes). It is offset by %a (in bytes). Memory out-of-bounds access must occur" SizeDomain.pretty es ID.pretty casted_offs
-              | Some false, Some false ->
-                Checks.safe Checks.Category.InvalidMemoryAccess
-              | _ ->
-                (set_mem_safety_flag InvalidDeref;
-                 M.warn ~category:(Behavior behavior) ~tags:[CWE cwe_number] "Could not compare size of lval dereference expression (%a) (in bytes) with offset by (%a) (in bytes). Memory out-of-bounds access might occur" SizeDomain.pretty es ID.pretty casted_offs);
-                Checks.warn Checks.Category.InvalidMemoryAccess "Could not compare size of lval dereference expression (%a) (in bytes) with offset by (%a) (in bytes). Memory out-of-bounds access might occur" SizeDomain.pretty es ID.pretty casted_offs
-            end
-        end;
-        check_no_binop_deref man e; (* TODO: the above check and the one in check_no_binop_deref should probably be combined into one *)
+        let rec is_bitfield = function
+          | NoOffset -> false
+          | Field (f, NoOffset) -> f.fbitfield <> None
+          | Field (_, o) | Index (_, o) -> is_bitfield o
+        in
+        let width =
+          if accessed && not (is_bitfield o) then
+            match Cilfacade.bytesSizeOf (Cilfacade.typeOfLval lval) with
+            | size -> max size 1
+            | exception (SizeOfError _ | Cilfacade.TypeOfError _) -> 1
+          else if is_implicitly_derefed then
+            1
+          else
+            0
+        in
+        check_no_binop_deref man ~offset:(IndexDomain.lift (cil_offs_to_idx man o)) ~width e;
         (* TODO: accesses in index expressions don't seem to be checked anywhere (unlike with access events) *)
         check_exp_for_oob_access man ~is_implicitly_derefed e (* See 74-invalid_deref/42-oob-mem-nested *)
 
-  and check_no_binop_deref man lval_exp =
+  (* Check an access to [width] bytes at [offset] from the address [lval_exp]. *)
+  and check_no_binop_deref man ?(offset = IndexDomain.of_int Z.zero) ?(width = 1) lval_exp =
     let behavior = Undefined MemoryOutOfBoundsAccess in
     let cwe_number = 823 in
-    let ptr_type = typeOf lval_exp in
     let* addr = man.ask (Queries.MayPointTo lval_exp) in
     let ptr_size = get_addr_size man addr in
-    let addr_offs = get_addr_offset ptr_type addr in
+    let addr_offs =
+      let@ () = GobRef.wrap AnalysisState.executing_speculative_computations true in
+      try IndexDomain.add (get_addr_offset addr) offset
+      with IntDomain.ArithmeticOnIntegerBot _ -> IndexDomain.bot ()
+    in
     match ptr_size, addr_offs with
     | ptr_size, _ when SizeDomain.is_top ptr_size ->
       set_mem_safety_flag InvalidDeref;
@@ -199,7 +193,7 @@ struct
       Checks.warn Checks.Category.InvalidMemoryAccess "Size of pointer %a is bot. Memory out-of-bounds access might occur due to pointer arithmetic" d_exp lval_exp
     | ps, ao ->
       let casted_ao = IndexDomain.lift ao in
-      match check_offset_bounds ps casted_ao with
+      match check_offset_bounds ~width ps casted_ao with
       | Some true, _
       | _, Some true ->
         set_mem_safety_flag InvalidDeref;
@@ -232,19 +226,18 @@ struct
       check_exp_for_oob_access man ~is_implicitly_derefed e1;
       check_exp_for_oob_access man ~is_implicitly_derefed e2;
       check_exp_for_oob_access man ~is_implicitly_derefed e3
-    | Lval lval
+    | Lval lval -> check_lval_for_oob_access man ~is_implicitly_derefed lval
     | StartOf lval
-    | AddrOf lval -> check_lval_for_oob_access man ~is_implicitly_derefed lval (* TODO: StartOf and AddrOf don't actually access, so this does spurious checks (moving over to access events would fix this) *)
+    | AddrOf lval -> check_lval_for_oob_access man ~is_implicitly_derefed ~accessed:false lval (* TODO: StartOf and AddrOf don't actually access, so this does spurious checks (moving over to access events would fix this) *)
 
   (* For memset() and memcpy() *)
   let check_count man fun_name ptr n =
     let (behavior:MessageCategory.behavior) = Undefined MemoryOutOfBoundsAccess in
     let cwe_number = 823 in
     let eval_n = man.ask (Queries.EvalInt n) in
-    let ptr_type = typeOf ptr in
     let* addr = man.ask (Queries.MayPointTo ptr) in
     let ptr_size = get_addr_size man addr in
-    let addr_offs = get_addr_offset ptr_type addr in
+    let addr_offs = get_addr_offset addr in
     match ptr_size, eval_n with
     | ptr_size, _ when SizeDomain.is_top ptr_size ->
       set_mem_safety_flag InvalidDeref;
