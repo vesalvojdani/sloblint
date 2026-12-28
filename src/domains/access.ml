@@ -6,8 +6,8 @@ open GobConfig
 
 module M = Messages
 
-(* Some helper functions to avoid flagging race warnings on atomic types, and
- * other irrelevant stuff, such as mutexes and functions. *)
+(* Some helper functions to avoid flagging race warnings on
+ * irrelevant stuff, such as mutexes and functions. *)
 
 let is_ignorable_comp_name = function
   | "__pthread_mutex_s" | "__pthread_rwlock_arch_t" | "__jmp_buf_tag" | "_pthread_cleanup_buffer" | "__pthread_cleanup_frame" | "__cancel_jmp_buf_tag" | "_IO_FILE" -> true
@@ -23,7 +23,6 @@ let is_ignorable_comp_name = function
 let is_ignorable_attrs attrs =
   let is_ignorable_attr = function
     | Attr ("volatile", _) when not (get_bool "ana.race.volatile") -> true (* volatile & races on volatiles should not be reported *)
-    | Attr ("atomic", _) -> true (* C11 _Atomic *)
     | _ -> false
   in
   List.exists is_ignorable_attr attrs
@@ -100,6 +99,30 @@ let rec is_ignorable_typsig_offset (ts: typsig) (o: _ Offset.t): bool =
         | _ -> false (* field on non-compound *)
       end
   )
+
+(** Whether an access through this lvalue is atomic because of its C11 [_Atomic] type.
+
+    This is a property of the access and not of the object:
+    an [_Atomic] object may also be accessed non-atomically, e.g. through a pointer to a non-atomic type, by [memcpy] or as part of a struct.
+    Accessing a member of an [_Atomic] struct is undefined (C11 6.5.2.3.5), but GCC gives the member an [_Atomic] type as well. *)
+let is_atomic_lval ((host, offset): lval): bool =
+  let rec is_atomic_offset t offset =
+    hasAttribute "atomic" (typeAttrs t) ||
+    match offset with
+    | NoOffset -> false
+    | Field (f, offset') -> is_atomic_offset f.ftype offset'
+    | Index (_, offset') ->
+      match unrollType t with
+      | TArray (et, _, _) -> is_atomic_offset et offset'
+      | _ -> false (* index on non-array *)
+  in
+  match host with
+  | Var v -> is_atomic_offset v.vtype offset
+  | Mem e ->
+    match unrollType (Cilfacade.typeOf e) with
+    | TPtr (t, _) -> is_atomic_offset t offset
+    | _ -> false (* dereferencing non-pointer *)
+    | exception Cilfacade.TypeOfError _ -> false
 
 let is_ignorable_mval = function
   | ({vaddrof = false; vattr; _}, _) when hasAttribute "thread" vattr -> true (* Thread-Local Storage *)
