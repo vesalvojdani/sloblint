@@ -339,7 +339,6 @@ struct
         let f addr =
           match addr with
           | AD.Addr.Addr (g,o) when g.vglob || ThreadEscape.has_escaped oask g ->
-            let o = Offset.Poly.map_indices (fun i -> Some (ValueDomain.PointerArith.bounds i)) o in
             add_access conf ~block:(oask.f (IsAllocVar g)) (Some (g, o))
           | UnknownPtr -> add_access conf None
           | _ -> ()
