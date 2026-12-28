@@ -465,7 +465,11 @@ struct
       | Lval rlv -> changes (mkAddrOf rlv) (* If only the address stays the same, then rlv either is lv or keeps its value. *)
       | rv -> changes rv
     in
-    if rv_changes || changes (mkAddrOf lv) then
+    let is_bitfield = match snd (removeOffsetLval lv) with
+      | Field ({fbitfield = Some _; _}, _) -> true (* may truncate the value *)
+      | _ -> false
+    in
+    if rv_changes || changes (mkAddrOf lv) || is_bitfield then
       st (* e.g. x = a[x], where a[x] is another element afterwards *)
     else
       add_eq ask lv rv st
