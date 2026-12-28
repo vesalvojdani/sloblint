@@ -624,7 +624,7 @@ struct
     | [], n :: ns -> let d = if Names.is_empty n then d else link man d (with_unknown n) in bind_formals man d [] (promoted d ns)
     | [], [] -> d
 
-  let enter man (lval: lval option) (f: fundec) (args: exp list): (D.t * D.t) list =
+  let enter man (lval: lval option) fexp (f: fundec) (args: exp list): (D.t * D.t) list =
     let l = lookup man in
     let locals = locals f in
     let actuals = List.map (fun e -> Names.cut_vars locals (names l man.local e)) args in
